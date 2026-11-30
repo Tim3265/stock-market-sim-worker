@@ -37,6 +37,9 @@ export const PAGE_HTML = `<!DOCTYPE html>
   button.ghost{background:var(--panel2); color:var(--txt); box-shadow:0 var(--px) 0 var(--line);}
   button.buy{background:var(--red); color:#fff; box-shadow:0 var(--px) 0 #8f2438;}
   button.sell{background:var(--green); color:#08131f; box-shadow:0 var(--px) 0 #1d7a44;}
+  /* 放空、回補：外框版，和一般買賣區分 */
+  button.short{background:transparent; color:var(--green); box-shadow:inset 0 0 0 2px var(--green);}
+  button.cover{background:transparent; color:var(--red); box-shadow:inset 0 0 0 2px var(--red);}
   input{
     background:#0a0c16; color:var(--txt); border:2px solid var(--line); padding:10px; width:100%;
   }
@@ -230,6 +233,8 @@ export const PAGE_HTML = `<!DOCTYPE html>
         <span id="ord-est" style="color:var(--gold); font-size:11px;"></span>
         <button class="buy" id="btn-buy">買進</button>
         <button class="sell" id="btn-sell">賣出</button>
+        <button class="short" id="btn-short" title="借股票先賣，跌了再買回來賺差價（只能市價）">放空</button>
+        <button class="cover" id="btn-cover" title="把放空的股票買回來還（只能市價）">回補</button>
         <span id="order-msg"></span>
       </div>
     </div>
@@ -256,6 +261,9 @@ export const PAGE_HTML = `<!DOCTYPE html>
         <div class="section-title">資產總覽</div>
         <div id="portfolio-summary" style="display:flex; gap:24px; flex-wrap:wrap; margin-bottom:14px;"></div>
         <table id="holdings-table"><thead><tr><th>股票</th><th>持有股數</th><th>平均成本</th><th>市值</th><th>未實現損益</th></tr></thead><tbody></tbody></table>
+        <div class="section-title" style="margin-top:16px">空單</div>
+        <table id="shorts-table"><thead><tr><th>股票</th><th>空單股數</th><th>放空均價</th><th>現價</th><th>未實現損益</th><th>維持率</th></tr></thead><tbody></tbody></table>
+        <p style="color:var(--dim); font-size:11px; margin:6px 2px 0">放空：先借股票賣出，等股價跌了再「回補」買回來還，賺中間的差價；漲了就會賠。放空時要押成交金額 90% 的保證金，連同賣出的錢一起凍結。維持率（擔保品 ÷ 現在買回要花的錢）低於 130% 會被強制回補。</p>
         <details style="margin-top:18px"><summary class="section-title" style="cursor:pointer">交易紀錄（進階） <a id="csv-link" href="/api/trades/export" onclick="event.stopPropagation()" style="color:var(--blue); font-size:11px">下載 CSV</a></summary>
         <table id="trades-table"><thead><tr><th>時間</th><th>股票</th><th>買賣</th><th>股數</th><th>價格</th><th>金額</th></tr></thead><tbody></tbody></table>
         </details>
@@ -619,6 +627,8 @@ function start(){ if(started)return; started=true;
   };
   $('#btn-buy').onclick=()=>place('BUY');
   $('#btn-sell').onclick=()=>place('SELL');
+  $('#btn-short').onclick=()=>place('SELL','SHORT');
+  $('#btn-cover').onclick=()=>place('BUY','COVER');
   $('#ord-shares').addEventListener('input',updateEst);
   $('#ord-price').addEventListener('input',updateEst);
   document.querySelectorAll('nav.tabs button').forEach(b=>b.onclick=()=>{tab=b.dataset.tab;
@@ -737,15 +747,17 @@ function updateEst(){
   el.textContent='預計 $'+fmt(amt)+'（手續費 $'+fee.toFixed(2)+'）';
 }
 
-async function place(side){
+const INTENT_LABEL={SHORT:'放空',COVER:'回補',MARGIN_CALL:'強制回補'};
+async function place(side,intent){
   const shares=Math.floor(Number($('#ord-shares').value));
   const price=$('#ord-price').value?Number($('#ord-price').value):null;
   const msg=$('#order-msg');
   if(!Number.isInteger(shares)||shares<1){msg.className='err';msg.textContent='請輸入股數';return;}
   const body={symbol:selected,side,shares,request_id:'web-'+Date.now()+'-'+Math.random().toString(16).slice(2,10)};
-  if(price){body.type='LIMIT';body.price=price;}
+  if(intent){if(price){msg.className='err';msg.textContent='放空、回補只能用市價，請把限價留空';return;}body.intent=intent;}
+  else if(price){body.type='LIMIT';body.price=price;}
   // 人多時伺服器可能回「市場正在更新」：用同一個 request_id 自動重送（不會重複下單）。
-  const btns=[...document.querySelectorAll('#btn-buy,#btn-sell')];btns.forEach(b=>b.disabled=true);
+  const btns=[...document.querySelectorAll('#btn-buy,#btn-sell,#btn-short,#btn-cover')];btns.forEach(b=>b.disabled=true);
   let r;
   try{
     for(let attempt=0;attempt<8;attempt++){
@@ -757,7 +769,7 @@ async function place(side){
   }finally{btns.forEach(b=>b.disabled=false);}
   if(r.ok){
     msg.className='ok';
-    msg.textContent=r.status==='OPEN'?('委託已掛單，股數 '+r.remaining+' 股'):(r.status==='PARTIAL'?('部分成交 '+r.filledShares+' 股，剩餘 '+r.remaining+' 股繼續掛單'):(r.status==='CANCELLED'?('無對手盤，委託已取消（'+(r.cancelReason||'IOC_NO_LIQUIDITY')+'），成交 '+r.filledShares+' 股'):('成交 '+r.filledShares+' 股 @ $'+fmt(r.avgPrice)+'，手續費 $'+fmt(r.fee))));
+    msg.textContent=(intent?INTENT_LABEL[intent]+'：':'')+(r.status==='OPEN'?('委託已掛單，股數 '+r.remaining+' 股'):(r.status==='PARTIAL'?('部分成交 '+r.filledShares+' 股，剩餘 '+r.remaining+' 股繼續掛單'):(r.status==='CANCELLED'?('無對手盤，委託已取消（'+(r.cancelReason||'IOC_NO_LIQUIDITY')+'），成交 '+r.filledShares+' 股'):('成交 '+r.filledShares+' 股 @ $'+fmt(r.avgPrice)+'，手續費 $'+fmt(r.fee)))));
     poll();
   }else{msg.className='err';msg.textContent=r.message||'下單失敗';}
 }
@@ -766,14 +778,17 @@ function renderPortfolio(){
   const a=state.account;
   const mv=(state.holdings||[]).reduce((s,h)=>s+h.market_value,0);
   const fz=a?Number(a.frozen_cash||0):0;
+  const sv=(state.shorts||[]).reduce((s,h)=>s+h.market_value,0);
   $('#portfolio-summary').innerHTML=a?[
     ['可用現金','$'+fmt(a.available_cash!=null?a.available_cash:a.cash)+(fz>0?' <span style="color:var(--dim); font-size:11px">（凍結 $'+fmt(fz)+'）</span>':'')],
     ['持股市值','$'+fmt(mv)],
-    ['總資產','$'+fmt((a.cash||0)+mv)],
-    ['總損益',pnlText((a.cash||0)+mv-Number(a.initial_cash||0),Number(a.initial_cash||0))]
+    ...(sv>0?[['空單市值','-$'+fmt(sv)]]:[]),
+    ['總資產','$'+fmt((a.cash||0)+mv-sv)],
+    ['總損益',pnlText((a.cash||0)+mv-sv-Number(a.initial_cash||0),Number(a.initial_cash||0))]
   ].map(p=>'<div><div style="color:var(--dim); font-size:11px">'+p[0]+'</div><div style="color:var(--green); font-size:16px">'+p[1]+'</div></div>').join(''):'請先登入';
   const hb=$('#holdings-table tbody');
   hb.innerHTML=(state.holdings||[]).map(h=>'<tr><td>'+esc(h.symbol)+' '+esc(h.nickname||h.name)+'</td><td>'+h.shares+(h.frozen_shares>0?' <span style="color:var(--dim); font-size:11px">（凍 '+h.frozen_shares+'）</span>':'')+'</td><td>'+(h.avg_cost!=null?'$'+fmt(h.avg_cost):'—')+'</td><td>$'+fmt(h.market_value)+'</td><td>'+(h.unrealized!=null?pnlText(h.unrealized,h.cost):'—')+'</td></tr>').join('')||'<tr><td colspan="5" style="color:var(--dim)">無持股</td></tr>';
+  $('#shorts-table tbody').innerHTML=(state.shorts||[]).map(h=>'<tr><td>'+esc(h.symbol)+' '+esc(h.nickname||h.name)+'</td><td>'+h.shares+'</td><td>$'+fmt(h.avg_price)+'</td><td>$'+fmt(h.price)+'</td><td>'+pnlText(h.unrealized,h.proceeds)+'</td><td'+(h.maintenance!=null&&h.maintenance<150?' class="up" title="低於 130% 會被強制回補"':'')+'>'+(h.maintenance!=null?h.maintenance.toFixed(0)+'%':'—')+'</td></tr>').join('')||'<tr><td colspan="6" style="color:var(--dim)">沒有空單</td></tr>';
   const tb=$('#trades-table tbody');
   tb.innerHTML=(state.trades||[]).map(t=>'<tr><td>'+fmtTime(t.created_at)+'</td><td>'+esc(t.symbol)+'</td><td class="'+(t.side==='BUY'?'up':'down')+'">'+(t.side==='BUY'?'買':'賣')+'</td><td>'+t.shares+'</td><td>$'+fmt(t.price)+'</td><td>$'+fmt(t.amount)+'</td></tr>').join('')||'<tr><td colspan="6" style="color:var(--dim)">無交易紀錄</td></tr>';
 }

@@ -1,6 +1,18 @@
 // Quotes are real funded orders. Requote and tick claim commit in one D1 batch.
 
 import { indexBaseFor } from './indexBase.js';
+import { initialCashFrom } from './auth.js';
+
+// 造市商的報價梯：離中心價 0.4%、1%、2%……一路每 1%～1.5% 掛一檔，掛到漲跌停（10%）。
+// 每檔的量讓「每推動 1% 要花的錢」都一樣，所以從平盤買到漲停（+10%）
+// 總共大約要 push_players 位玩家的全部起始資金（見 0018 遷移）。賣方向下也一樣深。
+export const LADDER = [0.004, 0.01, 0.02, 0.03, 0.04, 0.05, 0.06, 0.07, 0.085, 0.10];
+// 只替畫面上的六檔股票報價（舊資料裡的 0050、長榮不顯示，不必浪費寫入額度）。
+const QUOTED = ['2330', '2317', '2454', '3711', 'YZU', 'YOUJIAN'];
+export function ladderQty(pushPlayers, playerCash, offset, previousOffset, price) {
+  const notionalPerUnit = (Number(pushPlayers) || 5) * playerCash / 0.10;
+  return Math.max(1, Math.round(notionalPerUnit * (offset - previousOffset) / price));
+}
 
 const BOT = 1000000;
 
@@ -27,6 +39,7 @@ export async function maybeTick(db, now = Date.now(), intervalMs = TICK_INTERVAL
   const inventory=(await db.prepare('SELECT symbol,shares FROM holdings WHERE account_id=1000000').all()).results;
   const inventoryBySymbol=new Map(inventory.map(h=>[h.symbol,Number(h.shares)]));
   let remainingCash=Math.round(Number(maker.cash)*100);
+  const playerCash=initialCashFrom(stocks);
   const date=new Date(now+8*3600000).toISOString().slice(0,10);
 
   // 每四輪才重新報價一次：D1 rows written 是硬額度，報價改為 in-place 更新
@@ -58,12 +71,13 @@ export async function maybeTick(db, now = Date.now(), intervalMs = TICK_INTERVAL
     const center=previous*(1+movement);
     if(Number(stock.ref_price)!==Number(reference)||stock.ref_date!==date)prepared.push(db.prepare('UPDATE stocks SET ref_price=?,ref_date=? WHERE symbol=?').bind(reference,date,stock.symbol));
     let reservedShares=0, remainingShares=inventoryBySymbol.get(stock.symbol)??0;
-    if(requote){
+    if(requote&&QUOTED.includes(stock.symbol)){
       const buyLevels=[],sellLevels=[];
-      for(const [offset,factor] of [[0.001,0.2],[0.003,0.5],[0.008,1],[0.015,1.5],[0.025,2]]){
-        const qty=Math.max(1,Math.floor(stock.liquidity*factor));
+      for(let i=0;i<LADDER.length;i++){
+        const offset=LADDER[i],previousOffset=i?LADDER[i-1]:0;
         const buy=Math.min(high,Math.max(0.01,Math.max(low,round(center*(1-offset)))));
-        const sell=Math.min(high,Math.max(0.01,round(center*(1+offset))));
+        const sell=Math.min(high,Math.max(0.01,Math.max(low,round(center*(1+offset)))));
+        const qty=ladderQty(stock.push_players,playerCash,offset,previousOffset,center);
         const buyCents=Math.round(buy*100);
         const feeFor=q=>Math.ceil(buyCents*q*399/1000000);
         let buyQty=Math.min(qty,Math.floor(remainingCash/buyCents));
@@ -91,6 +105,9 @@ export async function maybeTick(db, now = Date.now(), intervalMs = TICK_INTERVAL
         }
       }
       prepared.push(db.prepare('UPDATE holdings SET frozen_shares=? WHERE account_id=? AND symbol=?').bind(reservedShares,BOT,stock.symbol));
+    }else if(requote){
+      // 不報價的股票：撤掉造市商以前留下的掛單（上面已把凍結歸零，掛單不能留著）。
+      prepared.push(db.prepare("UPDATE orders SET status='CANCELLED' WHERE account_id=? AND symbol=? AND status IN ('OPEN','PARTIAL')").bind(BOT,stock.symbol));
     }
   }
   if(requote)prepared.push(db.prepare('UPDATE accounts SET frozen_cash=? WHERE id=?').bind(totalCash,BOT));

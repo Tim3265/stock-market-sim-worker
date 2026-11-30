@@ -40,7 +40,7 @@ function panel(title,hint){var box=el('section','panel'),h=el('div','heading');h
 function tile(parent,label,value,sub,cls){var t=el('div','tile');t.append(el('small',null,label));var b=el('b',cls||null,value);t.append(b);if(sub)t.append(el('div','sub',sub));parent.append(t)}
 function row(parent,name,detail,value,sub,opts){opts=opts||{};var r=el('div','row'+(opts.onclick?' click':'')),left=el('div'),right=el('div','value'),s=el('strong',null,name);if(opts.tag)s.append(el('span','tag',opts.tag));left.append(s,el('small',null,detail||''));right.append(el('strong',opts.valueClass||null,value||''),el('small',null,sub||''));r.append(left,right);if(opts.onclick){r.tabIndex=0;r.onclick=opts.onclick;r.onkeydown=function(e){if(e.key==='Enter')opts.onclick()}}parent.append(r);return r}
 function empty(parent,text){parent.append(el('p','empty',text||'目前沒有資料'))}
-function total(p){return Number(p.cash||0)+Number(p.stock_value||0)}
+function total(p){return Number(p.cash||0)+Number(p.stock_value||0)-Number(p.short_value||0)}
 function ret(p){var init=Number(p.initial_cash||0);return init>0?(total(p)-init)/init*100:0}
 function pctText(v){var t=Math.abs(v).toFixed(2);return (Number(t)===0?'':v>0?'+':'-')+t+'%'}
 function trendClass(v){return Math.abs(v)<0.005?null:v>0?'up':'down'}
@@ -127,7 +127,7 @@ async function showPlayer(id){
   var hide=el('button','ghost',p.hidden?'在排行榜顯示這位玩家':'從排行榜隱藏這位玩家');hide.type='button';
   hide.onclick=async function(){hide.disabled=true;try{await api('/api/admin/player/hidden',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({id:p.id,hidden:!p.hidden})});showPlayer(p.id)}catch(e){hide.disabled=false;message.className='error';message.textContent=e.message}};
   box.append(el('p','hint',p.hidden?'這位玩家目前不會出現在排行榜（資料與交易紀錄都還在）。':'測試帳號或不當暱稱可以從排行榜隱藏，不會刪除任何資料。'),hide);
-  tile(g,'總資產',money(total(p)),'本金 '+money(p.initial_cash));tile(g,'報酬率',pctText(r),null,trendClass(r));tile(g,'現金',money(p.cash));tile(g,'持股市值',money(p.stock_value));tile(g,'交易次數',(p.trade_count||0)+' 次','最後 '+agoStr(p.last_trade_at));tile(g,'最近登入',agoStr(p.last_login_at),time(p.last_login_at));
+  tile(g,'總資產',money(total(p)),'本金 '+money(p.initial_cash));tile(g,'報酬率',pctText(r),null,trendClass(r));tile(g,'現金',money(p.cash));tile(g,'持股市值',money(p.stock_value));if(Number(p.short_value)>0)tile(g,'空單市值',money(p.short_value),'買回要花的錢，從總資產扣掉');tile(g,'交易次數',(p.trade_count||0)+' 次','最後 '+agoStr(p.last_trade_at));tile(g,'最近登入',agoStr(p.last_login_at),time(p.last_login_at));
   var hb=panel('目前持股',d.holdings.length+' 檔');if(!d.holdings.length)empty(hb,'沒有持股');d.holdings.forEach(function(h){row(hb,h.name,h.symbol+' · '+h.shares+' 股 · 現價 '+money(h.price),money(h.shares*h.price),'市值')});
   var tb=panel('交易紀錄','最近 200 筆');if(!d.trades.length)empty(tb,'還沒有交易');d.trades.forEach(function(t){var buy=t.side==='BUY';row(tb,(buy?'買進 ':'賣出 ')+t.name+' '+t.shares+' 股',time(t.created_at)+' · 每股 '+money(t.price)+(Number(t.fee_amount)?' · 手續費 '+money(t.fee_amount):''),(buy?'-':'+')+money(Math.abs(t.amount)),buy?'支出':'收入')});
   var ob=panel('委託紀錄','最近 100 筆'),st={OPEN:'等待成交',PARTIAL:'部分成交',FILLED:'已成交',CANCELLED:'已取消'};if(!d.orders.length)empty(ob,'沒有委託');d.orders.forEach(function(o){row(ob,(o.side==='BUY'?'買進 ':'賣出 ')+o.name,time(o.created_at)+' · '+(o.type==='MARKET'?'市價':'限價 '+money(o.price)),o.filled_shares+'/'+o.shares+' 股',st[o.status]||o.status)});

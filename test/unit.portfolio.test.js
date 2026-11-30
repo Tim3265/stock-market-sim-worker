@@ -7,6 +7,7 @@ describe("computeSummary", () => {
     expect(result).toEqual({
       cash: 100000,
       marketValue: 0,
+      shortValue: 0,
       totalAssets: 100000,
       profit: 0,
       profitPct: 0,

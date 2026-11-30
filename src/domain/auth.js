@@ -55,10 +55,15 @@ export async function logout(db,request){
 }
 
 // 初始資金依市場總量計算：六檔股票 流動性×現價 的總市值的 1/1000，最低 10 萬。
-export async function marketInitialCash(db) {
- const rows = (await db.prepare("SELECT price, liquidity FROM stocks WHERE symbol IN ('2330','2317','2454','3711','YZU','YOUJIAN')").all()).results;
- const total = rows.reduce((sum, s) => sum + Number(s.price) * (Number(s.liquidity) || 0), 0);
+// 新玩家的起始資金：六檔指數股「股價 × 流動性」加總的千分之一（至少 10 萬）。
+export const INDEX_SYMBOLS = ['2330', '2317', '2454', '3711', 'YZU', 'YOUJIAN'];
+export function initialCashFrom(stocks) {
+ const total = stocks.filter(s => INDEX_SYMBOLS.includes(s.symbol)).reduce((sum, s) => sum + Number(s.price) * (Number(s.liquidity) || 0), 0);
  return Math.max(100000, Math.round(total / 1000));
+}
+export async function marketInitialCash(db) {
+ const rows = (await db.prepare("SELECT symbol, price, liquidity FROM stocks WHERE symbol IN ('2330','2317','2454','3711','YZU','YOUJIAN')").all()).results;
+ return initialCashFrom(rows);
 }
 
 export async function guestLogin(db, nickname) {

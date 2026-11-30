@@ -10,7 +10,7 @@ import * as queries from "./db/queries.js";
 import { snapshot } from "./domain/portfolio.js";
 import { fail, ok } from "./http.js";
 import { PAGE_HTML } from "./page.js";
-import { book, placeMarketOrder, listOrders, cancelOrder, matchCrossed, backoff, MAX_ATTEMPTS } from './domain/orders.js';
+import { book, placeMarketOrder, listOrders, cancelOrder, matchCrossed, marginCalls, backoff, MAX_ATTEMPTS } from './domain/orders.js';
 import { maybeTick } from './domain/marketMaker.js';
 import * as auth from './domain/auth.js';
 import { runBotActivity } from './domain/botActivity.js';
@@ -101,7 +101,7 @@ async function route(request, env, rawDb) {
   noteRequest();
   // 只有市場推進（造市商重新報價、換日改漲跌停）才可能讓兩張委託「穿價」，所以只在推進後檢查撮合；
   // 下限價單時已經當場撮合過了。以前每個請求都檢查，一次要讀上百列。
-  if (upgraded) { const ticked = await maybeTick(env.DB, Date.now(), tickIntervalMs()); if (ticked) { liveCache.clear(); await matchCrossed(env.DB); await runBotActivity(env.DB); } }
+  if (upgraded) { const ticked = await maybeTick(env.DB, Date.now(), tickIntervalMs()); if (ticked) { liveCache.clear(); await matchCrossed(env.DB); await runBotActivity(env.DB); await marginCalls(env.DB); } }
   if (path.startsWith('/api/') && !['GET','HEAD'].includes(request.method)) {
     const origin=request.headers.get('Origin');
     if(origin && origin!==url.origin)return Response.json({ok:false,code:'FORBIDDEN',message:'請從本站操作'}, {status:403});
@@ -134,6 +134,7 @@ async function route(request, env, rawDb) {
           env.DB.prepare('UPDATE accounts SET frozen_cash=0 WHERE id=?').bind(current.account_id),
           env.DB.prepare('UPDATE holdings SET frozen_shares=0 WHERE account_id=?').bind(current.account_id),
           env.DB.prepare('DELETE FROM holdings WHERE account_id=?').bind(current.account_id),
+          env.DB.prepare('DELETE FROM short_positions WHERE account_id=?').bind(current.account_id),
           env.DB.prepare('UPDATE accounts SET cash=?,initial_cash=? WHERE id=?').bind(initialCash, initialCash, current.account_id),
           env.DB.prepare('DELETE FROM transaction_guard'),
         ]);
@@ -153,12 +154,13 @@ async function route(request, env, rawDb) {
       ? (await env.DB.prepare("SELECT symbol,name,nickname,price,ref_price FROM stocks WHERE symbol IN ('2330','2317','2454','3711','YZU','YOUJIAN') ORDER BY symbol").all()).results
       : queries.listStocks(env.DB));
     const session = await auth.session(env.DB, request);
-    let account = null, holdings = [], orders = [], trades = [];
+    let account = null, holdings = [], shorts = [], orders = [], trades = [];
     if (session) {
       const snap = await snapshot(env.DB, session.account_id);
       if (snap.ok) {
         account = snap.account;
         holdings = snap.holdings;
+        shorts = snap.shorts;
         if (upgraded) {
           const frozen = (await env.DB.prepare('SELECT symbol,frozen_shares FROM holdings WHERE account_id=?').bind(session.account_id).all()).results;
           const bySymbol = Object.fromEntries(frozen.map(row => [row.symbol, row.frozen_shares]));
@@ -211,6 +213,7 @@ async function route(request, env, rawDb) {
       stocks,
       account,
       holdings,
+      shorts,
       ...(light?{}:{orders,trades}),
       bookSymbol: symbol,
       bids: bookResult.bids || [],
@@ -325,7 +328,7 @@ async function route(request, env, rawDb) {
   }
   if(path==='/api/leaderboard' && request.method==='GET'){
     // 排行榜只列真人玩家：排除機器人，以及後台設定為「從排行榜隱藏」的帳號。快取 10 秒。
-    const players=await cachedLive(env, 'leaderboard', async () => (await env.DB.prepare(`SELECT COALESCE(c.username,a.name) username,ROUND(a.cash+COALESCE(SUM(h.shares*s.price),0),2) total_assets
+    const players=await cachedLive(env, 'leaderboard', async () => (await env.DB.prepare(`SELECT COALESCE(c.username,a.name) username,ROUND(a.cash+COALESCE(SUM(h.shares*s.price),0)-COALESCE((SELECT SUM(sp.shares*ss.price) FROM short_positions sp JOIN stocks ss ON ss.symbol=sp.symbol WHERE sp.account_id=a.id),0),2) total_assets
       FROM accounts a LEFT JOIN player_credentials c ON c.account_id=a.id
       LEFT JOIN holdings h ON h.account_id=a.id LEFT JOIN stocks s ON s.symbol=h.symbol
       WHERE a.is_bot=0 AND a.hidden=0 GROUP BY a.id ORDER BY total_assets DESC,username LIMIT 100`).all()).results, 5);
@@ -383,6 +386,8 @@ async function route(request, env, rawDb) {
   }
   if (path === '/api/orders' && request.method === 'POST') {
     let input;try{input=await request.json();}catch{return fail('INVALID_INPUT','請求內容必須是 JSON');}
+    // 強制回補（MARGIN_CALL）只能由系統發出。
+    if(input&&String(input.intent||'').toUpperCase()==='MARGIN_CALL')return fail('INVALID_INPUT','委託資料錯誤');
     const result=await serialized(()=>placeMarketOrder(env.DB,{...input,account_id:current.account_id}));
     return result.ok ? ok(result) : fail(result.code,result.message);
   }
@@ -443,6 +448,7 @@ async function getAccount(env, accountId, upgraded) {
   return ok({
     account: result.account,
     holdings: result.holdings,
+    shorts: result.shorts,
     summary: result.summary,
   });
 }
