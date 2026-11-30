@@ -2,6 +2,7 @@
 
 import { indexBaseFor } from './indexBase.js';
 import { initialCashFrom } from './auth.js';
+import { newsFor } from './events.js';
 
 // 造市商的報價梯：離中心價 0.4%、1%、2%……一路每 1%～1.5% 掛一檔，掛到漲跌停（10%）。
 // 每檔的量讓「每推動 1% 要花的錢」都一樣，所以從平盤買到漲停（+10%）
@@ -45,6 +46,8 @@ export async function maybeTick(db, now = Date.now(), intervalMs = TICK_INTERVAL
   // 每四輪才重新報價一次：D1 rows written 是硬額度，報價改為 in-place 更新
   // （保住 order id 與 FIFO 時間優先），大幅降低每次 tick 的寫入量。
   const requote=Number(state.tick_count)%4===0;
+  // 市場快訊（每 20 輪一則，輪數是 4 的倍數，所以這一輪造市商會依新價格重新報價）
+  const news=newsFor(state.tick_count);
 
   const prepared=[
     db.prepare('UPDATE market_state SET match_seq=match_seq+1,tick_count=tick_count+1,last_tick_at=? WHERE id=1 AND match_seq=? AND last_tick_at=?').bind(now,state.match_seq,state.last_tick_at),
@@ -62,7 +65,16 @@ export async function maybeTick(db, now = Date.now(), intervalMs = TICK_INTERVAL
     refBySymbol.set(stock.symbol,Number(reference));
     const low=Math.ceil(Math.round(reference*100)*0.9)/100,high=Math.floor(Math.round(reference*100)*1.1)/100;
     // Quote center stays separate from the last executed stock price.
-    const previous=Number(stock.price),fair=Number(stock.fair_price)||previous;
+    let previous=Number(stock.price),fair=Number(stock.fair_price)||previous;
+    if(news&&news.symbol===stock.symbol){
+      // 合理價照消息調整，股價當下先跳一半（守在漲跌停內）
+      fair=round(fair*(1+news.impact));
+      const jumped=Math.min(high,Math.max(low,round(previous*(1+news.impact/2))));
+      prepared.push(db.prepare('UPDATE stocks SET fair_price=?,price=? WHERE symbol=?').bind(fair,jumped,stock.symbol));
+      if(jumped!==previous)prepared.push(db.prepare("INSERT INTO price_history(symbol,price,source) VALUES(?,?,'NEWS')").bind(stock.symbol,jumped));
+      prepared.push(db.prepare('INSERT INTO market_events(tick,symbol,kind,title,impact) VALUES(?,?,?,?,?)').bind(Number(state.tick_count),stock.symbol,news.type,news.title,news.impact));
+      previous=jumped;stock.price=jumped;
+    }
     const symbolSeed=Array.from(stock.symbol).reduce((n,c)=>n+c.charCodeAt(0),0);
     const randomUnit=Math.sin((Number(state.tick_count)+1)*431+symbolSeed*17)*43758.5453;
     const vol = Math.max(Number(stock.volatility || 0), (['YZU','YOUJIAN'].includes(stock.symbol) ? 0.035 : (['3711','2317'].includes(stock.symbol) ? 0.02 : 0.012)));
