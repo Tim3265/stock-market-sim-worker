@@ -6,6 +6,17 @@ const money=x=>x/100;
 // 手續費率見下方 feeCents；UI 文案見 page.js broker-note
 const feeCents=(priceCents,shares)=>Math.ceil(priceCents*shares*399/1000000);
 const err=(code,message)=>({ok:false,code,message});
+
+// 放空（融券）規則，仿台股：
+//   放空賣出時押「成交金額 90%」的保證金，連同賣出所得一起凍結當擔保品；
+//   維持率 = 擔保品 ÷（現價 × 空單股數），低於 130% 就強制回補（斷頭）。
+//   同一檔股票不能同時有持股和空單：有持股要先賣掉才能放空，有空單要用「回補」買回。
+export const SHORT_MARGIN=0.9, MAINTENANCE=1.3;
+const INTENTS=['SHORT','COVER','MARGIN_CALL'];
+async function loadShort(db,accountId,symbol){
+ try{return await prepare(db,'SELECT * FROM short_positions WHERE account_id=? AND symbol=?',accountId,symbol).first();}
+ catch(e){if(String(e).includes('short_positions'))return null;throw e;}
+}
 const prepare=(db,sql,...values)=>db.prepare(sql).bind(...values);
 // 多人同時下單時，市場版本號（match_seq）衝突就重試，重試前隨機等一下讓請求錯開。
 // 伺服器端只重試幾次：每次重試都要重算撮合，免費方案每個請求只有 10ms CPU，
@@ -24,8 +35,8 @@ export async function listOrders(db,accountId,status){
  const account=await prepare(db,'SELECT id,cash,frozen_cash FROM accounts WHERE id=?',accountId).first();
  if(!account)return err('NOT_FOUND','找不到帳戶');
  const result=status
-  ?await prepare(db,'SELECT id,symbol,side,type,price,shares,filled_shares,status,created_at FROM orders WHERE account_id=? AND status=? ORDER BY id DESC LIMIT 100',accountId,status).all()
-  :await prepare(db,'SELECT id,symbol,side,type,price,shares,filled_shares,status,created_at FROM orders WHERE account_id=? ORDER BY id DESC LIMIT 100',accountId).all();
+  ?await prepare(db,'SELECT id,symbol,side,type,price,shares,filled_shares,status,intent,created_at FROM orders WHERE account_id=? AND status=? ORDER BY id DESC LIMIT 100',accountId,status).all()
+  :await prepare(db,'SELECT id,symbol,side,type,price,shares,filled_shares,status,intent,created_at FROM orders WHERE account_id=? ORDER BY id DESC LIMIT 100',accountId).all();
  return {ok:true,orders:result.results,frozenCash:account.frozen_cash,availableCash:money(cents(account.cash)-cents(account.frozen_cash))};
 }
 export async function cancelOrder(db,accountId,orderId){
@@ -92,7 +103,13 @@ export async function matchCrossed(db){
 export async function placeMarketOrder(db,input){
  const accountId=Number(input.account_id??input.accountId??1),symbol=String(input.symbol??'').trim(),side=String(input.side??'').toUpperCase(),shares=Number(input.shares);
  const type=input.type??'MARKET', limit=Number(input.price);
+ const intent=input.intent?String(input.intent).toUpperCase():null;
  const requestId=String(input.request_id??crypto.randomUUID());
+ if(intent){
+  if(!INTENTS.includes(intent))return err('INVALID_INPUT','委託資料錯誤');
+  if(type!=='MARKET')return err('INVALID_INPUT','放空和回補只能用市價');
+  if((intent==='SHORT')!==(side==='SELL'))return err('INVALID_INPUT','放空是賣出、回補是買進');
+ }
  if(!Number.isSafeInteger(accountId)||accountId<1||!symbol||!['BUY','SELL'].includes(side)||!Number.isSafeInteger(shares)||shares<1||shares>10000000||!/^[-a-zA-Z0-9_]{16,100}$/.test(requestId))return err('INVALID_INPUT','委託資料錯誤');
  if(type==='LIMIT'){
   const stock=await prepare(db,'SELECT ref_price FROM stocks WHERE symbol=?',symbol).first();
@@ -104,13 +121,20 @@ export async function placeMarketOrder(db,input){
  for(let attempt=0;attempt<MAX_ATTEMPTS;attempt++){
   await backoff(attempt);
   const prior=await prepare(db,'SELECT * FROM orders WHERE request_id=?',requestId).first();
-  if(prior){if(prior.account_id!==accountId||prior.symbol!==symbol||prior.side!==side||prior.shares!==shares||prior.type!==type||(type==='LIMIT'&&cents(prior.price)!==cents(limit)))return err('CONFLICT','重複識別碼的交易資料不一致');return readResult(db,prior);}
+  if(prior){if(prior.account_id!==accountId||prior.symbol!==symbol||prior.side!==side||prior.shares!==shares||prior.type!==type||(prior.intent??null)!==intent||(type==='LIMIT'&&cents(prior.price)!==cents(limit)))return err('CONFLICT','重複識別碼的交易資料不一致');return readResult(db,prior);}
   const version=await db.prepare('SELECT match_seq FROM market_state WHERE id=1').first();
   const stock=await prepare(db,'SELECT * FROM stocks WHERE symbol=?',symbol).first();
   const account=await prepare(db,'SELECT * FROM accounts WHERE id=?',accountId).first();
   if(!stock||!account)return err('NOT_FOUND','找不到股票或帳戶');
   const held=await prepare(db,'SELECT * FROM holdings WHERE account_id=? AND symbol=?',accountId,symbol).first();
-  if(side==='SELL'&&Number(held?.shares??0)-Number(held?.frozen_shares??0)<shares)return err('INSUFFICIENT_SHARES','可用持股不足');
+  const short=await loadShort(db,accountId,symbol);
+  if(intent==='SHORT'){if(Number(held?.shares??0)>0)return err('HAS_LONG','這檔還有持股，請先賣出才能放空');}
+  else if(side==='SELL'&&Number(held?.shares??0)-Number(held?.frozen_shares??0)<shares)return err('INSUFFICIENT_SHARES','可用持股不足');
+  if(side==='BUY'&&!intent&&short)return err('HAS_SHORT','這檔有空單，請用「回補」買回');
+  if(intent==='COVER'||intent==='MARGIN_CALL'){
+   if(!short)return err('NO_SHORT','這檔沒有空單');
+   if(shares>Number(short.shares))return err('INVALID_INPUT','回補股數超過空單的 '+short.shares+' 股');
+  }
   const opposite=side==='BUY'?'SELL':'BUY',asc=side==='BUY'?'ASC':'DESC';
   const rows=(await prepare(db,`SELECT id,account_id accountId,side,price,fee_scheme,shares-filled_shares remaining FROM orders WHERE symbol=? AND side=? AND type='LIMIT' AND status IN ('OPEN','PARTIAL') AND account_id<>? ORDER BY price ${asc},id ASC LIMIT 50`,symbol,opposite,accountId).all()).results;
   const lower=cents(stock.ref_price)*0.9,upper=cents(stock.ref_price)*1.1;
@@ -120,13 +144,25 @@ export async function placeMarketOrder(db,input){
   const takerFee=plan.fills.reduce((sum,f)=>sum+feeCents(cents(f.price),f.shares),0);
   // 預扣手續費與成交時一致：用整體股數計算，避免逐股進位造成的誤差。
   const reserved=type==='LIMIT'?(cents(limit)*plan.remaining+feeCents(cents(limit),plan.remaining)):0;
-  if(side==='BUY'&&cents(account.cash-account.frozen_cash)<total+takerFee+reserved)return err('INSUFFICIENT_CASH','可用現金不足');
+  // 放空：保證金 + 賣出所得一起凍結。回補：按回補比例釋放擔保品，可以拿來付買回的錢。
+  const covering=intent==='COVER'||intent==='MARGIN_CALL';
+  const marginCents=intent==='SHORT'?Math.ceil(total*SHORT_MARGIN):0;
+  const collateralCents=intent==='SHORT'?marginCents+total-takerFee:0;
+  const releaseCents=covering&&filled?(filled===Number(short.shares)?cents(short.collateral):Math.round(cents(short.collateral)*filled/Number(short.shares))):0;
+  if(intent==='SHORT'&&cents(account.cash-account.frozen_cash)<marginCents)return err('INSUFFICIENT_MARGIN','可用現金不夠付保證金（成交金額的 90%）');
+  if(side==='BUY'&&cents(account.cash-account.frozen_cash)+releaseCents<total+takerFee+reserved)return err('INSUFFICIENT_CASH','可用現金不足');
   const status=plan.remaining?(type==='LIMIT'?(filled?'PARTIAL':'OPEN'):'CANCELLED'):'FILLED';
   const ops=[
    prepare(db,'UPDATE market_state SET match_seq=match_seq+1 WHERE id=1 AND match_seq=?',version.match_seq),
    db.prepare('INSERT INTO transaction_guard(value) SELECT changes()'),
-   prepare(db,"INSERT INTO orders(account_id,symbol,side,type,price,shares,filled_shares,status,request_id,fee_scheme) VALUES(?,?,?,?,?,?,?,?,?,1)",accountId,symbol,side,type,type==='LIMIT'?limit:null,shares,filled,status,requestId),
+   intent
+    ?prepare(db,"INSERT INTO orders(account_id,symbol,side,type,price,shares,filled_shares,status,request_id,fee_scheme,intent) VALUES(?,?,?,?,?,?,?,?,?,1,?)",accountId,symbol,side,type,null,shares,filled,status,requestId,intent)
+    :prepare(db,"INSERT INTO orders(account_id,symbol,side,type,price,shares,filled_shares,status,request_id,fee_scheme) VALUES(?,?,?,?,?,?,?,?,?,1)",accountId,symbol,side,type,type==='LIMIT'?limit:null,shares,filled,status,requestId),
   ];
+  // 放空：先向券商「借」股票放進持股，下面再照一般賣出流程賣掉（成交前資料庫觸發器會檢查持股夠不夠）。
+  if(intent==='SHORT'&&filled)ops.push(prepare(db,'INSERT INTO holdings(account_id,symbol,shares,cost) VALUES(?,?,?,0) ON CONFLICT(account_id,symbol) DO UPDATE SET shares=shares+excluded.shares',accountId,symbol,filled));
+  // 回補：先解凍擔保品，買回的錢才付得出來。
+  if(covering&&filled)ops.push(prepare(db,'UPDATE accounts SET frozen_cash=ROUND(frozen_cash-?,2) WHERE id=?',money(releaseCents),accountId));
   for(const f of plan.fills){
    const buyer=side==='BUY'?accountId:f.accountId,seller=side==='SELL'?accountId:f.accountId;
    const amount=money(cents(f.price)*f.shares);
@@ -157,6 +193,16 @@ export async function placeMarketOrder(db,input){
    ops.push(prepare(db,'UPDATE stocks SET price=? WHERE symbol=?',f.price,symbol));
    ops.push(prepare(db,"INSERT INTO price_history(symbol,price,source) VALUES(?,?,'TRADE')",symbol,f.price));
   }
+  if(intent==='SHORT'&&filled){
+   ops.push(prepare(db,'UPDATE accounts SET frozen_cash=ROUND(frozen_cash+?,2) WHERE id=?',money(collateralCents),accountId));
+   ops.push(prepare(db,'INSERT INTO short_positions(account_id,symbol,shares,proceeds,collateral) VALUES(?,?,?,?,?) ON CONFLICT(account_id,symbol) DO UPDATE SET shares=shares+excluded.shares,proceeds=ROUND(proceeds+excluded.proceeds,2),collateral=ROUND(collateral+excluded.collateral,2)',accountId,symbol,filled,money(total),money(collateralCents)));
+  }
+  if(covering&&filled){
+   // 買回的股票直接還給券商：持股歸零，空單減少（全部還清就刪掉這筆空單）。
+   ops.push(prepare(db,'UPDATE holdings SET shares=shares-?,cost=0 WHERE account_id=? AND symbol=?',filled,accountId,symbol));
+   if(filled===Number(short.shares))ops.push(prepare(db,'DELETE FROM short_positions WHERE account_id=? AND symbol=?',accountId,symbol));
+   else ops.push(prepare(db,'UPDATE short_positions SET shares=shares-?,proceeds=ROUND(proceeds*(shares-?)/shares,2),collateral=ROUND(collateral-?,2) WHERE account_id=? AND symbol=?',filled,filled,money(releaseCents),accountId,symbol));
+  }
   if(type==='LIMIT'&&plan.remaining){
    if(side==='BUY')ops.push(prepare(db,'UPDATE accounts SET frozen_cash=ROUND(frozen_cash+?,2) WHERE id=?',money(reserved),accountId));
    else ops.push(prepare(db,'UPDATE holdings SET frozen_shares=frozen_shares+? WHERE account_id=? AND symbol=?',plan.remaining,accountId,symbol));
@@ -167,6 +213,18 @@ export async function placeMarketOrder(db,input){
  }
  return err('CONFLICT','市場正在更新，請重試');
 }
+// 維持率不足的空單強制回補（斷頭）。市場每推進一輪檢查一次；空單很少，只讀幾列。
+export async function marginCalls(db,now=Date.now()){
+ let rows;
+ try{rows=(await db.prepare('SELECT sp.account_id,sp.symbol,sp.shares FROM short_positions sp JOIN stocks s ON s.symbol=sp.symbol WHERE sp.collateral<?*sp.shares*s.price').bind(MAINTENANCE).all()).results;}
+ catch(e){if(String(e).includes('short_positions'))return [];throw e;}
+ const results=[];
+ for(const r of rows){
+  const result=await placeMarketOrder(db,{account_id:r.account_id,symbol:r.symbol,side:'BUY',type:'MARKET',shares:Number(r.shares),intent:'MARGIN_CALL',request_id:'margin-call-'+r.account_id+'-'+r.symbol+'-'+now});
+  results.push({accountId:r.account_id,symbol:r.symbol,...result});
+ }
+ return results;
+}
 async function readResult(db,order){
  const fills=(await prepare(db,'SELECT maker_order_id orderId,price,shares,amount FROM order_fills WHERE taker_order_id=? ORDER BY id',order.id).all()).results;
  const total=fills.reduce((n,f)=>n+cents(f.price)*f.shares,0);
@@ -174,5 +232,5 @@ async function readResult(db,order){
  const remaining=order.shares-order.filled_shares;
  const cancelReason=order.status==='CANCELLED'&&remaining>0?'IOC_NO_LIQUIDITY':null;
  const stock=await prepare(db,'SELECT price FROM stocks WHERE symbol=?',order.symbol).first();
- return {ok:true,orderId:order.id,status:order.status,filledShares:order.filled_shares,remaining,avgPrice:order.filled_shares?money(Math.round(total/order.filled_shares)):null,amount:money(total),fee:money(fee),cancelReason,fills,lastPrice:fills.length?fills[fills.length-1].price:(stock?stock.price:null)};
+ return {ok:true,orderId:order.id,intent:order.intent??null,status:order.status,filledShares:order.filled_shares,remaining,avgPrice:order.filled_shares?money(Math.round(total/order.filled_shares)):null,amount:money(total),fee:money(fee),cancelReason,fills,lastPrice:fills.length?fills[fills.length-1].price:(stock?stock.price:null)};
 }

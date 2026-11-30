@@ -13,6 +13,7 @@ function todayStartUtc(now = Date.now()) {
 const PLAYERS_SQL = `SELECT a.id, COALESCE(c.username, a.name) AS name, COALESCE(c.is_guest, 0) AS is_guest, c.created_at, a.hidden,
   a.cash, a.initial_cash,
   COALESCE((SELECT SUM(h.shares * s.price) FROM holdings h JOIN stocks s ON s.symbol = h.symbol WHERE h.account_id = a.id), 0) AS stock_value,
+  COALESCE((SELECT SUM(sp.shares * s.price) FROM short_positions sp JOIN stocks s ON s.symbol = sp.symbol WHERE sp.account_id = a.id), 0) AS short_value,
   (SELECT COUNT(*) FROM trades t WHERE t.account_id = a.id) AS trade_count,
   (SELECT MAX(t.created_at) FROM trades t WHERE t.account_id = a.id) AS last_trade_at,
   (SELECT COUNT(*) FROM orders o WHERE o.account_id = a.id AND o.status IN ('OPEN','PARTIAL')) AS open_orders,

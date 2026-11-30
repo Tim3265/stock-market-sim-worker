@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { env, SELF } from 'cloudflare:test';
-import { maybeTick } from '../src/domain/marketMaker.js';
+import { maybeTick, LADDER } from '../src/domain/marketMaker.js';
 const base='https://example.com';
 async function cookie(id=1){
  const token=Number(id).toString(16).padStart(64,'0');
@@ -120,7 +120,7 @@ describe('Sprint 2: 市價單及造市商',()=>{
  });
  it('造市商產生買賣十檔，玩家買入並以掛單價交割',async()=>{
   const book=await get('/api/orderbook?symbol=2330');
-  expect(book.status).toBe(200);expect(book.body.asks.length).toBe(5);expect(book.body.bids.length).toBe(5);
+  expect(book.status).toBe(200);expect(book.body.asks.length).toBe(LADDER.length);expect(book.body.bids.length).toBe(LADDER.length);
   const makerPrice=book.body.asks[0].price;
   const result=await order({account_id:1,symbol:'2330',side:'BUY',type:'MARKET',shares:10,request_id:'one-test-request-0001'});
   expect(result.status).toBe(200);expect(result.body).toMatchObject({filledShares:10,remaining:0,status:'FILLED'});
@@ -130,10 +130,11 @@ describe('Sprint 2: 市價單及造市商',()=>{
   const seller=await get('/api/account?id=1000000');expect(seller.body.holdings.find(h=>h.symbol==='2330').shares).toBe(1999990);
  });
  it('買單流動性不足時部分成交並取消餘量',async()=>{
-  await get('/api/orderbook?symbol=YOUJIAN');
+  const book=await get('/api/orderbook?symbol=YOUJIAN');
+  const depth=book.body.asks.reduce((n,a)=>n+a.quantity,0);
   await env.DB.prepare('UPDATE accounts SET cash=10000000 WHERE id=1').run();
-  const r=await order({account_id:1,symbol:'YOUJIAN',side:'BUY',type:'MARKET',shares:2000,request_id:'partial-request-0001'});
-  expect(r.status).toBe(200);expect(r.body.filledShares).toBe(1040);expect(r.body.remaining).toBe(960);expect(r.body.status).toBe('CANCELLED');
+  const r=await order({account_id:1,symbol:'YOUJIAN',side:'BUY',type:'MARKET',shares:depth+500,request_id:'partial-request-0001'});
+  expect(r.status).toBe(200);expect(r.body.filledShares).toBe(depth);expect(r.body.remaining).toBe(500);expect(r.body.status).toBe('CANCELLED');
  });
  it('六檔股票含右鍵，不把舊資料中的股票刪除',async()=>{
   const r=await get('/api/stocks');expect(r.body.stocks.map(s=>s.symbol).sort()).toEqual(['2317','2330','2454','3711','YOUJIAN','YZU']);
@@ -241,15 +242,17 @@ describe('Sprint 2: 市價單及造市商',()=>{
   expect(await env.DB.prepare("SELECT price FROM stocks WHERE symbol='2330'").first()).toEqual(before);
   expect(await env.DB.prepare('SELECT COUNT(*) n FROM price_history').first()).toMatchObject({n:0});
  });
- it('一萬股對不同流動性的影響及成交量不同',async()=>{
+ it('同樣花 50 萬，大型股漲得少、小型股漲得多',async()=>{
   await get('/api/orderbook?symbol=2330');
   await env.DB.prepare('UPDATE accounts SET cash=20000000 WHERE id=1').run();
-  const large=await order({account_id:1,symbol:'2330',side:'BUY',shares:10000,request_id:'liquid-market-0001'});
-  expect(large.body.filledShares).toBe(10000);
-  const small=await order({account_id:1,symbol:'YZU',side:'BUY',shares:10000,request_id:'thin-market-00001'});
-  expect(small.body.filledShares).toBe(1560);expect(small.body.remaining).toBe(8440);
-  expect(new Set(large.body.fills.map(f=>f.price)).size).toBe(1);
-  expect(new Set(small.body.fills.map(f=>f.price)).size).toBeGreaterThan(1);
+  const move=async(symbol,id)=>{
+   const before=Number((await env.DB.prepare('SELECT price FROM stocks WHERE symbol=?').bind(symbol).first()).price);
+   const r=await order({account_id:1,symbol,side:'BUY',shares:Math.floor(500000/before),request_id:id});
+   expect(r.body.status).toBe('FILLED');
+   return Number((await env.DB.prepare('SELECT price FROM stocks WHERE symbol=?').bind(symbol).first()).price)/before-1;
+  };
+  const large=await move('2330','liquid-market-0001'),small=await move('YZU','thin-market-00001');
+  expect(large).toBeGreaterThan(0);expect(large).toBeLessThan(0.04);expect(small).toBeGreaterThan(large*2);
  });
  it('回歸：資金全凍結的掛單買方仍可成交（trg_trade_buy_guard 檢查總現金）',async()=>{
   await get('/api/orderbook?symbol=YZU');
