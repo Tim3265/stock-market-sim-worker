@@ -48,6 +48,7 @@ export async function maybeTick(db, now = Date.now(), intervalMs = TICK_INTERVAL
   const requote=Number(state.tick_count)%4===0;
   // 市場快訊（每 20 輪一則，輪數是 4 的倍數，所以這一輪造市商會依新價格重新報價）
   const news=newsFor(state.tick_count);
+  const newsOps=[];
 
   const prepared=[
     db.prepare('UPDATE market_state SET match_seq=match_seq+1,tick_count=tick_count+1,last_tick_at=? WHERE id=1 AND match_seq=? AND last_tick_at=?').bind(now,state.match_seq,state.last_tick_at),
@@ -72,7 +73,8 @@ export async function maybeTick(db, now = Date.now(), intervalMs = TICK_INTERVAL
       const jumped=Math.min(high,Math.max(low,round(previous*(1+news.impact/2))));
       prepared.push(db.prepare('UPDATE stocks SET fair_price=?,price=? WHERE symbol=?').bind(fair,jumped,stock.symbol));
       if(jumped!==previous)prepared.push(db.prepare("INSERT INTO price_history(symbol,price,source) VALUES(?,?,'NEWS')").bind(stock.symbol,jumped));
-      prepared.push(db.prepare('INSERT INTO market_events(tick,symbol,kind,title,impact) VALUES(?,?,?,?,?)').bind(Number(state.tick_count),stock.symbol,news.type,news.title,news.impact));
+      const ev=db.prepare('INSERT INTO market_events(tick,symbol,kind,title,impact) VALUES(?,?,?,?,?)').bind(Number(state.tick_count),stock.symbol,news.type,news.title,news.impact);
+      prepared.push(ev);newsOps.push(ev);
       previous=jumped;stock.price=jumped;
     }
     const symbolSeed=Array.from(stock.symbol).reduce((n,c)=>n+c.charCodeAt(0),0);
@@ -139,5 +141,13 @@ export async function maybeTick(db, now = Date.now(), intervalMs = TICK_INTERVAL
   prepared.push(db.prepare("INSERT INTO index_history(value) VALUES(?)").bind(index));
   prepared.push(db.prepare('DELETE FROM transaction_guard'));
   try { await db.batch(prepared);return true; }
-  catch(e){if(String(e).includes('market_revision_guard'))return false;throw e;}
+  catch(e){
+    if(String(e).includes('market_revision_guard'))return false;
+    // 還沒套用 0019（沒有 market_events 表）：只拿掉快訊那一列重送，股價照樣跳、市場照常推進。
+    if(newsOps.length&&String(e).includes('market_events')){
+      try{await db.batch(prepared.filter(p=>!newsOps.includes(p)));return true;}
+      catch(e2){if(String(e2).includes('market_revision_guard'))return false;throw e2;}
+    }
+    throw e;
+  }
 }

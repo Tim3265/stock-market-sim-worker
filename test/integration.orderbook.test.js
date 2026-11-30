@@ -416,6 +416,16 @@ describe("黑天鵝與市場快訊 API", () => {
     await SELF.fetch("https://example.com/api/stocks");
     expect(await env.DB.prepare("SELECT COUNT(*) n FROM market_events").first()).toEqual({ n: 1 });
   });
+  it("程式比 0019 遷移先上線（沒有 market_events 表）：第 20 輪照常推進，不會卡住", async () => {
+    await SELF.fetch("https://example.com/api/stocks");
+    await env.DB.prepare("DROP TABLE market_events").run();
+    await env.DB.prepare("UPDATE market_state SET tick_count=20, last_tick_at=0 WHERE id=1").run();
+    const r = await SELF.fetch("https://example.com/api/stocks");
+    expect(r.status).toBe(200);
+    expect(await env.DB.prepare("SELECT tick_count FROM market_state WHERE id=1").first()).toEqual({ tick_count: 21 });
+    const ev = await (await SELF.fetch("https://example.com/api/events")).json();
+    expect(ev).toMatchObject({ ok: true, events: [] });
+  });
   it("快訊利多、利空各半", async () => {
     const { CATALYSTS, newsFor } = await import("../src/domain/events.js");
     expect(CATALYSTS.filter(c => c.impact > 0).length).toBe(CATALYSTS.filter(c => c.impact < 0).length);
