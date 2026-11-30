@@ -659,8 +659,6 @@ function start(){ if(started)return; started=true;
   $('#ord-price').addEventListener('input',updateEst);
   // 分頁像手機 App：從「市場」切到其他分頁會留一步紀錄，按返回回到市場；在市場再按返回才離開網站。
   const st0=history.state;
-  if(st0&&st0.tab){if(st0.chart)history.replaceState({tab:st0.tab},'');if(st0.tab!=='market')showTab(st0.tab);}
-  else history.replaceState({tab:'market'},'');
   document.querySelectorAll('nav.tabs button').forEach(b=>b.onclick=()=>{
     const t=b.dataset.tab;if(t===tab)return;
     if(t==='market'&&history.state&&history.state.tab!=='market'){history.back();return;}
@@ -672,15 +670,20 @@ function start(){ if(started)return; started=true;
     if(!st.chart)closeChart(true);
     if(st.tab&&st.tab!==tab)showTab(st.tab);
   });
+  // 重新整理：沿用原本的分頁（下面已有「市場」那筆紀錄，按一次返回就回市場）。
+  // K 線開著時重新整理，圖已關閉，直接退回下面那筆紀錄，返回鍵才不會要按兩次。
+  if(st0&&st0.chart)history.back();
+  else if(st0&&st0.tab){if(st0.tab!=='market')showTab(st0.tab,true);}
+  else history.replaceState({tab:'market'},'');
   poll();
 }
 
-function showTab(t){
+function showTab(t,noPoll){
   tab=t;
   document.querySelectorAll('nav.tabs button').forEach(x=>x.classList.toggle('active',x.dataset.tab===t));
   ['market','portfolio','orders','fills','leaderboard','bots'].forEach(x=>$('#tab-'+x).classList.toggle('hidden',x!==t));
   render();
-  poll(); // 切換分頁立刻抓一次完整資料，避免空白一個週期
+  if(!noPoll)poll(); // 切換分頁立刻抓一次完整資料，避免空白一個週期
 }
 function render(){
   if(!state)return;
@@ -790,10 +793,10 @@ function updateOrderInfo(){
   const held=h?Number(h.shares)-Number(h.frozen_shares||0):0;
   const limit=Number($('#ord-price').value);
   // 和伺服器同一套算法：金額用「分」、每一檔成交的手續費各自無條件進位。
-  // 預算只用 98%：輪詢之間別人可能先吃掉便宜的賣單，整張市價單會因現金不足被退回。
+  // 市價單預算只用 98%：輪詢之間別人可能先吃掉便宜的賣單，整張單會因現金不足被退回。限價單只留 0.5%。
   const fee=c=>Math.ceil(c*399/1000000);
   const fit=(priceCents,cap,budget)=>{let k=Math.min(cap,Math.floor(budget/(priceCents*1.000399)));while(k>0&&k*priceCents+fee(k*priceCents)>budget)k--;return Math.max(0,k);};
-  let budget=Math.floor(Math.round(avail*100)*0.98),maxBuy=0;
+  let budget=Math.floor(Math.round(avail*100)*(limit>0?0.995:0.98)),maxBuy=0;
   if(limit>0)maxBuy=fit(Math.round(limit*100),Infinity,budget);
   else if(state.bookSymbol===selected&&(state.asks||[]).length){
     // 市價買會一路往上吃賣單：照委託簿一檔一檔算錢夠買幾股
