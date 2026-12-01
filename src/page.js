@@ -205,7 +205,8 @@ export const PAGE_HTML = `<!DOCTYPE html>
     /* 手機：下單區變成從下方滑出的下單卡，底部固定一條「賣出／買進」列（像 Robinhood、富途牛牛） */
     #trade-bar{display:flex; position:fixed; left:0; right:0; bottom:0; z-index:1; gap:8px; align-items:center;
       padding:8px 12px calc(8px + env(safe-area-inset-bottom)); background:var(--panel); border-top:2px solid var(--line);}
-    body.has-bar{padding-bottom:84px;}
+    body.has-bar #app{padding-bottom:84px;}
+    body.has-bar #my-rank{bottom:78px;}
     #order-form{position:fixed; left:0; right:0; bottom:0; z-index:3; max-height:88vh; overflow:auto;
       padding:10px 12px calc(14px + env(safe-area-inset-bottom)); gap:10px; border-left:0; border-right:0; border-bottom:0;
       transform:translateY(105%); transition:transform .2s ease-out, visibility .2s; visibility:hidden;}
@@ -854,7 +855,7 @@ function updateOrderInfo(){
   // 和伺服器同一套算法：金額用「分」、每一檔成交的手續費各自無條件進位。
   // 市價單預算只用 98%：輪詢之間別人可能先吃掉便宜的賣單，整張單會因現金不足被退回。限價單只留 0.5%。
   const fee=c=>Math.ceil(c*399/1000000);
-  const fit=(priceCents,cap,budget)=>{let k=Math.min(cap,Math.floor(budget/(priceCents*1.000399)));while(k>0&&k*priceCents+fee(k*priceCents)>budget)k--;return Math.max(0,k);};
+  const fit=(priceCents,cap,budget)=>{if(!(priceCents>0))return 0;let k=Math.min(cap,Math.floor(budget/(priceCents*1.000399)));while(k>0&&k*priceCents+fee(k*priceCents)>budget)k--;return Math.max(0,k);};
   let budget=Math.floor(Math.round(avail*100)*(limit>0?0.995:0.98)),maxBuy=0;
   if(limit>0)maxBuy=fit(Math.round(limit*100),Infinity,budget);
   else if(state.bookSymbol===selected&&(state.asks||[]).length){
@@ -867,7 +868,7 @@ function updateOrderInfo(){
   const ownsLong=h&&Number(h.shares)>0;
   if(!ownsLong&&state.bookSymbol===selected){let b2=Math.floor(Math.round(avail*100)*0.98);for(const bid of state.bids||[]){const pc=Math.round(bid.price*100),k=Math.min(bid.quantity,Math.floor(b2/Math.ceil(pc*SHORT_MARGIN)));maxShort+=k;b2-=Math.ceil(k*pc*SHORT_MARGIN);if(k<bid.quantity)break;}}
   const short=sh?Number(sh.shares):0;
-  const info={BUY:[Math.max(0,maxBuy),'最多可買 '+Math.max(0,maxBuy)+' 股'],SELL:[held,held?'可賣 '+held+' 股':'這檔沒有持股可賣'],
+  const info={BUY:[Math.max(0,maxBuy),'最多可買 '+Math.max(0,maxBuy)+' 股'],SELL:[held,held?'可賣 '+held+' 股':(ownsLong?'持股都在賣出掛單中':'這檔沒有持股可賣')],
     SHORT:[maxShort,ownsLong?'有持股，要先賣掉才能放空':'最多可空 '+maxShort+' 股'],COVER:[short,short?'空單 '+short+' 股':'這檔沒有空單']}[ordSide];
   $('#btn-submit').textContent=SIDES[ordSide][2]+' '+(s.nickname||s.name);
   ordMax=info[0];$('#ord-max-hint').textContent=info[1];
@@ -943,7 +944,7 @@ async function place(side,intent){
     const st=state&&state.stocks.find(x=>x.symbol===selected), nm=st?(st.nickname||st.name):selected;
     const verb=intent?INTENT_LABEL[intent]:(side==='BUY'?'買進':'賣出');
     toast(r.status==='OPEN'?('📋 已掛單：'+verb+' '+nm+' '+r.remaining+' 股 @ $'+fmt(price)):r.filledShares>0?('✓ '+verb+' '+nm+' '+r.filledShares+' 股 @ $'+fmt(r.avgPrice)+(r.remaining>0?(r.status==='PARTIAL'?'，剩 '+r.remaining+' 股掛單中':'，其餘 '+r.remaining+' 股沒有對手盤已取消'):'')):('沒有成交：目前沒有對手盤'),!(r.status==='OPEN'||r.filledShares>0));
-    if(r.status!=='CANCELLED'||r.filledShares>0){closeSheet();$('#ord-shares').value='';}
+    if(r.status!=='CANCELLED'||r.filledShares>0){closeSheet();$('#ord-shares').value='';updateEst();}
     msg.textContent=(intent?INTENT_LABEL[intent]+'：':'')+(r.status==='OPEN'?('委託已掛單，股數 '+r.remaining+' 股'):(r.status==='PARTIAL'?('部分成交 '+r.filledShares+' 股，剩餘 '+r.remaining+' 股繼續掛單'):(r.status==='CANCELLED'?('無對手盤，委託已取消（'+(r.cancelReason||'IOC_NO_LIQUIDITY')+'），成交 '+r.filledShares+' 股'):('成交 '+r.filledShares+' 股 @ $'+fmt(r.avgPrice)+'，手續費 $'+fmt(r.fee)))));
     poll();
   }else{msg.className='err';msg.textContent=r.message||'下單失敗';toast(r.message||'下單失敗',true);}
