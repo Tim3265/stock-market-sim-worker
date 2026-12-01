@@ -373,6 +373,12 @@ function fmtTime(utc){
   if(d.toDateString()===now.toDateString())return p(d.getHours())+':'+p(d.getMinutes())+':'+p(d.getSeconds());
   return p(d.getMonth()+1)+'/'+p(d.getDate())+' '+p(d.getHours())+':'+p(d.getMinutes());
 }
+// 資料庫存的是 UTC（'YYYY-MM-DD HH:MM:SS'）。畫面一律換成玩家手機的當地時間（台灣 +8）。
+function localStamp(utc){
+  const d=new Date(String(utc).replace(' ','T')+(String(utc).endsWith('Z')?'':'Z')); if(isNaN(d))return String(utc);
+  const p=n=>String(n).padStart(2,'0');
+  return d.getFullYear()+'-'+p(d.getMonth()+1)+'-'+p(d.getDate())+' '+p(d.getHours())+':'+p(d.getMinutes())+':'+p(d.getSeconds());
+}
 const pct=(a,b)=>b?((a-b)/b*100):0;
 let state=null, selected='2330', tab='market', timer=null, prevPrices={};
 
@@ -588,7 +594,7 @@ function drawChart(){
   ctx.fillStyle='#e8ecf5'; ctx.fillText('$'+fmt(last),L+pw+6,ly+3);
   ctx.fillStyle='#8a90b8'; ctx.textAlign='center';
   const every=Math.max(1,Math.floor(m/8));
-  for(let i=0;i<m;i+=every){ctx.fillText(vis[i].t.slice(11,16),X(kStart+i),ch-6);}
+  for(let i=0;i<m;i+=every){ctx.fillText(localStamp(vis[i].t).slice(11,16),X(kStart+i),ch-6);}
   // 十字線
   if(kHover>=kStart&&kHover<kStart+kCount&&kHover<n){
     const c=kCandles[kHover], x=X(kHover);
@@ -596,7 +602,7 @@ function drawChart(){
     ctx.beginPath(); ctx.moveTo(x,T); ctx.lineTo(x,T+ph); ctx.stroke();
     if(kMouseY!=null){ctx.beginPath(); ctx.moveTo(L,kMouseY); ctx.lineTo(L+pw,kMouseY); ctx.stroke();
       const pv=min+(1-(kMouseY-T)/ph)*(max-min); ctx.fillStyle='#e8ecf5'; ctx.textAlign='left'; ctx.fillText('$'+fmt(pv),L+pw+6,kMouseY+3);}
-    $('#k-info').innerHTML=c.t+'　開 <b>$'+fmt(c.open)+'</b>　高 <b>$'+fmt(c.high)+'</b>　低 <b>$'+fmt(c.low)+'</b>　收 <b style="color:'+(c.close>=c.open?'#ff5470':'#3ddc78')+'">$'+fmt(c.close)+'</b>';
+    $('#k-info').innerHTML=localStamp(c.t)+'　開 <b>$'+fmt(c.open)+'</b>　高 <b>$'+fmt(c.high)+'</b>　低 <b>$'+fmt(c.low)+'</b>　收 <b style="color:'+(c.close>=c.open?'#ff5470':'#3ddc78')+'">$'+fmt(c.close)+'</b>';
   } else {
     $('#k-info').textContent=(kMode==='candle'?'K 線':'折線')+'｜ 顯示 '+kStart+'~'+(kStart+kCount-1)+' / 共 '+n+' 根（每根 = 15 秒 tick）｜ 滾輪縮放、拖曳平移、移動游標看十字線';
   }
