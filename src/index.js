@@ -15,7 +15,7 @@ import { maybeTick } from './domain/marketMaker.js';
 import * as auth from './domain/auth.js';
 import { runBotActivity } from './domain/botActivity.js';
 import { noteRequest, tickIntervalMs, pollMs } from './domain/activity.js';
-import { getActiveEvents } from './domain/events.js';
+import { recentNews } from './domain/events.js';
 import { meter, flushUsage, noteUsageRequest } from './usage.js';
 import { idleTick } from './domain/idleMarket.js';
 
@@ -195,9 +195,9 @@ async function route(request, env, rawDb) {
         JOIN accounts se ON se.id = f.seller_id
         ORDER BY f.id DESC LIMIT 30
       `).all()).results);
-    const { state, indexInfo } = await cachedLive(env, 'index', async () => ({
-      state: upgraded ? await env.DB.prepare('SELECT tick_count FROM market_state WHERE id=1').first() : null,
+    const { indexInfo, events } = await cachedLive(env, 'index', async () => ({
       indexInfo: upgraded ? await computeIndex(env.DB) : null,
+      events: upgraded ? await recentNews(env.DB) : [],
     }));
     // 迷你走勢與大盤走勢只在成交、推進時變動，快取 10 秒。
     const { indexHistory, histories } = await cachedLive(env, 'charts', async () => {
@@ -208,7 +208,6 @@ async function route(request, env, rawDb) {
       return { indexHistory, histories: Object.fromEntries(stockSymbols.map((sym, i) => [sym, histRows[i].results.reverse()])) };
     }, 5);
     const index = indexInfo ? indexInfo.value : null;
-    const events = getActiveEvents(state?.tick_count || 0);
     return ok({
       stocks,
       account,
@@ -235,8 +234,7 @@ async function route(request, env, rawDb) {
     return ok({ index: indexInfo.value, indexBase: indexInfo.base, history });
   }
   if (path === '/api/events' && request.method === 'GET') {
-    const state = upgraded ? await env.DB.prepare('SELECT tick_count FROM market_state WHERE id=1').first() : null;
-    return ok({ events: getActiveEvents(state?.tick_count || 0) });
+    return ok({ events: upgraded ? await recentNews(env.DB, 10) : [] });
   }
   if (path === '/api/market-activity' && request.method === 'GET') {
     const fills = upgraded ? (await env.DB.prepare(`

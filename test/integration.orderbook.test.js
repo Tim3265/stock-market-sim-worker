@@ -394,26 +394,53 @@ describe('Sprint 2: 市價單及造市商',()=>{
 });
 
 describe("黑天鵝與市場快訊 API", () => {
-  it("GET /api/events 回傳即時市場事件清單", async () => {
-    const res = await (await SELF.fetch('https://example.com/api/events')).json();
-    expect(res.ok).toBe(true);
-    expect(Array.isArray(res.events)).toBe(true);
-    expect(res.events.length).toBeGreaterThan(0);
-    expect(res.events[0]).toMatchObject({
-      id: expect.any(String),
-      symbol: expect.any(String),
-      type: expect.any(String),
-      title: expect.any(String),
-      impact: expect.any(String),
-      timestamp: expect.any(Number)
-    });
+  it("市場快訊：每 20 輪一則，真的會移動股價與合理價，並由 /api/events 回傳", async () => {
+    await SELF.fetch("https://example.com/api/stocks");
+    const empty = await (await SELF.fetch("https://example.com/api/events")).json();
+    expect(empty).toMatchObject({ ok: true, events: [] });
+    const { newsFor } = await import("../src/domain/events.js");
+    const news = newsFor(20);
+    const before = await env.DB.prepare("SELECT price, fair_price, ref_price FROM stocks WHERE symbol=?").bind(news.symbol).first();
+    await env.DB.prepare("UPDATE market_state SET tick_count=20, last_tick_at=0 WHERE id=1").run();
+    await SELF.fetch("https://example.com/api/stocks");
+    const after = await env.DB.prepare("SELECT price, fair_price FROM stocks WHERE symbol=?").bind(news.symbol).first();
+    expect(after.fair_price).toBeCloseTo(before.fair_price * (1 + news.impact), 1);
+    expect(Math.sign(after.price - before.price)).toBe(Math.sign(news.impact));
+    expect(after.price).toBeLessThanOrEqual(Math.floor(Math.round(before.ref_price * 100) * 1.1) / 100);
+    expect(await env.DB.prepare("SELECT COUNT(*) n FROM price_history WHERE source='NEWS'").first()).toEqual({ n: 1 });
+    const res = await (await SELF.fetch("https://example.com/api/events")).json();
+    expect(res.events).toHaveLength(1);
+    expect(res.events[0]).toMatchObject({ symbol: news.symbol, title: news.title, impact: news.impact, type: news.type });
+    // 下一輪不是第 20 的倍數，不會再發
+    await env.DB.prepare("UPDATE market_state SET last_tick_at=0 WHERE id=1").run();
+    await SELF.fetch("https://example.com/api/stocks");
+    expect(await env.DB.prepare("SELECT COUNT(*) n FROM market_events").first()).toEqual({ n: 1 });
+  });
+  it("程式比 0019 遷移先上線（沒有 market_events 表）：第 20 輪照常推進，不會卡住", async () => {
+    await SELF.fetch("https://example.com/api/stocks");
+    await env.DB.prepare("DROP TABLE market_events").run();
+    await env.DB.prepare("UPDATE market_state SET tick_count=20, last_tick_at=0 WHERE id=1").run();
+    const r = await SELF.fetch("https://example.com/api/stocks");
+    expect(r.status).toBe(200);
+    expect(await env.DB.prepare("SELECT tick_count FROM market_state WHERE id=1").first()).toEqual({ tick_count: 21 });
+    const ev = await (await SELF.fetch("https://example.com/api/events")).json();
+    expect(ev).toMatchObject({ ok: true, events: [] });
+  });
+  it("快訊利多、利空各半", async () => {
+    const { CATALYSTS, newsFor } = await import("../src/domain/events.js");
+    expect(CATALYSTS.filter(c => c.impact > 0).length).toBe(CATALYSTS.filter(c => c.impact < 0).length);
+    const seen = new Set(Array.from({ length: CATALYSTS.length }, (_, i) => newsFor((i + 1) * 20).title));
+    expect(seen.size).toBe(CATALYSTS.length);
+    expect(newsFor(19)).toBeNull();
   });
 
-  it("GET /api/live 包含最新黑天鵝市場事件", async () => {
+  it("GET /api/live 包含最新市場快訊", async () => {
+    await SELF.fetch('https://example.com/api/stocks');
+    await env.DB.prepare("UPDATE market_state SET tick_count=20, last_tick_at=0 WHERE id=1").run();
     const res = await (await SELF.fetch('https://example.com/api/live?symbol=2330')).json();
     expect(res.ok).toBe(true);
-    expect(Array.isArray(res.events)).toBe(true);
-    expect(res.events.length).toBeGreaterThan(0);
+    expect(res.events).toHaveLength(1);
+    expect(res.events[0].nickname).toBeTruthy();
   });
 });
  it('trades 雙寫與 order_fills 一致（每筆成交兩列 trades + 一列 fills）',async()=>{

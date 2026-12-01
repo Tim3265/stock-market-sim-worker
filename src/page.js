@@ -158,8 +158,7 @@ export const PAGE_HTML = `<!DOCTYPE html>
     nav.tabs button{padding:10px 12px; min-height:44px; font-size:13px; flex:1;}
     .panel{overflow-x:auto;}
     #order-form{gap:6px; padding:8px;}
-    #order-form input{flex:1; min-width:80px; width:auto;}
-    #order-form button{flex:1; min-height:44px;}
+    .ord-btns button{min-height:44px;}
     #chart-modal{padding:0; align-items:stretch;}
     #chart-modal .panel{width:100vw; max-height:100vh; border-left:0; border-right:0; padding:12px;}
     #k-canvas{height:auto; aspect-ratio:840/380;}
@@ -172,8 +171,24 @@ export const PAGE_HTML = `<!DOCTYPE html>
   .book-row .bar{height:6px; margin-top:2px;}
   .bar.bid{background:rgba(61,220,120,.35);} .bar.ask{background:rgba(255,84,112,.35);}
 
-  #order-form{display:flex; gap:8px; flex-wrap:wrap; align-items:center; padding:10px;}
-  #order-form input{width:110px;}
+  #order-form{display:grid; gap:8px; padding:10px;}
+  #ord-info{display:flex; flex-wrap:wrap; gap:4px 12px; align-items:center; font-size:13px;}
+  #ord-sym{display:inline-flex; align-items:center; gap:6px; color:var(--gold); font-weight:bold;}
+  #ord-avail{color:var(--dim);} #ord-avail b{color:var(--green); font-weight:normal;}
+  .ord-inputs{display:grid; grid-template-columns:1fr 1fr; gap:8px;}
+  .ord-inputs label{display:grid; gap:4px; font-size:11px; color:var(--dim);}
+  #order-form input{width:100%; min-width:0;}
+  .ord-hints{display:flex; flex-wrap:wrap; gap:4px 14px; align-items:center; min-height:20px; font-size:12px;}
+  button.link{background:none; border:0; box-shadow:none; padding:4px 0; color:var(--blue); font-size:12px; font-weight:normal; text-decoration:underline;}
+  .ord-btns{display:grid; grid-template-columns:repeat(4,1fr); gap:8px;}
+  /* 市場快訊 */
+  #news{padding:10px 12px; margin-bottom:10px; display:grid; gap:4px;}
+  .news-head{font-size:12px; color:var(--dim);}
+  button.news-item{display:flex; gap:8px; align-items:baseline; width:100%; text-align:left; background:none; border:0; box-shadow:none; padding:4px 0; color:var(--txt); font-weight:normal; font-size:13px;}
+  button.news-item.old{opacity:.6; font-size:12px;}
+  .news-item .tag{font-size:11px; padding:1px 6px; white-space:nowrap; font-weight:bold;}
+  .news-item .tag.up{background:var(--red); color:#fff;} .news-item .tag.down{background:var(--green); color:#08131f;}
+  .news-item .when{color:var(--dim); font-size:11px; margin-left:auto; white-space:nowrap; padding-left:8px;}
   #order-msg{font-size:11px; min-height:18px;}
   #order-msg.ok{color:var(--green);} #order-msg.err{color:var(--red);}
 
@@ -227,20 +242,24 @@ export const PAGE_HTML = `<!DOCTYPE html>
         <button data-tab="bots">機器人</button>
       </nav>
       <div id="order-form" class="panel">
-        <span id="ord-sym" style="color:var(--blue); font-size:10px;"></span>
-        <input id="ord-shares" type="number" min="1" placeholder="股數" inputmode="numeric">
-        <input id="ord-price" type="number" step="0.01" placeholder="限價（留空=市價）" inputmode="decimal">
-        <span id="ord-est" style="color:var(--gold); font-size:11px;"></span>
-        <button class="buy" id="btn-buy">買進</button>
-        <button class="sell" id="btn-sell">賣出</button>
-        <button class="short" id="btn-short" title="借股票先賣，跌了再買回來賺差價（只能市價）">放空</button>
-        <button class="cover" id="btn-cover" title="把放空的股票買回來還（只能市價）">回補</button>
+        <div id="ord-info"><span id="ord-sym"></span><span id="ord-avail"></span></div>
+        <div class="ord-inputs">
+          <label for="ord-shares">股數<input id="ord-shares" type="number" min="1" placeholder="要買賣幾股" inputmode="numeric"></label>
+          <label for="ord-price">限價（選填）<input id="ord-price" type="number" step="0.01" placeholder="不填＝市價" inputmode="decimal"></label>
+        </div>
+        <div class="ord-hints"><button type="button" class="link" id="ord-max"></button><button type="button" class="link hidden" id="ord-all"></button><span id="ord-est" style="color:var(--gold);"></span></div>
+        <div class="ord-btns">
+          <button class="buy" id="btn-buy">買進</button>
+          <button class="sell" id="btn-sell">賣出</button>
+          <button class="short" id="btn-short" title="借股票先賣，跌了再買回來賺差價（只能市價）">放空</button>
+          <button class="cover" id="btn-cover" title="把放空的股票買回來還（只能市價）">回補</button>
+        </div>
         <span id="order-msg"></span>
       </div>
     </div>
 
     <section id="tab-market">
-      <details class="panel" style="padding:8px 12px; margin-bottom:10px; font-size:13px"><summary style="cursor:pointer; color:var(--dim)">市場事件（進階）</summary><div id="events-bar" style="margin-top:8px"></div></details>
+      <div id="news" class="panel"><div class="news-head">市場快訊 · 約每 5 分鐘一則，利多讓股價往上、利空往下（點消息切到那檔股票）</div><div id="events-bar"></div></div>
       <div id="stock-grid"></div>
       <div style="color:var(--dim); font-size:11px; margin:8px 2px">單擊股票卡選擇下單 · 點卡片迷你走勢或雙擊開 K 線圖（十字線＋歷史成交）</div>
       <div id="stock-detail" class="panel hidden">
@@ -353,6 +372,12 @@ function fmtTime(utc){
   const p=n=>String(n).padStart(2,'0');
   if(d.toDateString()===now.toDateString())return p(d.getHours())+':'+p(d.getMinutes())+':'+p(d.getSeconds());
   return p(d.getMonth()+1)+'/'+p(d.getDate())+' '+p(d.getHours())+':'+p(d.getMinutes());
+}
+// 資料庫存的是 UTC（'YYYY-MM-DD HH:MM:SS'）。畫面一律換成玩家手機的當地時間（台灣 +8）。
+function localStamp(utc){
+  const d=new Date(String(utc).replace(' ','T')+(String(utc).endsWith('Z')?'':'Z')); if(isNaN(d))return String(utc);
+  const p=n=>String(n).padStart(2,'0');
+  return d.getFullYear()+'-'+p(d.getMonth()+1)+'-'+p(d.getDate())+' '+p(d.getHours())+':'+p(d.getMinutes())+':'+p(d.getSeconds());
 }
 const pct=(a,b)=>b?((a-b)/b*100):0;
 let state=null, selected='2330', tab='market', timer=null, prevPrices={};
@@ -474,6 +499,7 @@ async function openChart(sym){
   $('#k-icon').innerHTML=pxIcon(sym,28);
   const kn=s?(s.nickname&&s.nickname!==s.name?s.nickname+' '+s.name:s.name):sym;
   $('#k-title').textContent=kn+' '+sym+' 走勢';
+  if($('#chart-modal').classList.contains('hidden'))history.pushState({tab,chart:true},'');
   $('#chart-modal').classList.remove('hidden');
   document.body.style.overflow='hidden';
   $('#k-info').textContent='載入中…';
@@ -486,7 +512,12 @@ async function openChart(sym){
   $('#k-fills-table tbody').innerHTML=(h.fills||[]).map(f=>'<tr><td>'+fmtTime(f.created_at)+'</td><td>'+f.shares+'</td><td>$'+fmt(f.price)+'</td><td>$'+fmt(f.amount)+'</td><td>'+esc(f.buyer_name)+'</td><td>'+esc(f.seller_name)+'</td></tr>').join('')||'<tr><td colspan="6" style="color:var(--dim)">尚無成交</td></tr>';
   drawChart();
 }
-function closeChart(){$('#chart-modal').classList.add('hidden'); document.body.style.overflow='';}
+function closeChart(fromBack){
+  if($('#chart-modal').classList.contains('hidden'))return;
+  $('#chart-modal').classList.add('hidden'); document.body.style.overflow='';
+  // 用畫面上的關閉鈕關掉時，順便退掉開圖時加的那一步瀏覽紀錄，返回鍵才不會多按一次
+  if(!fromBack&&history.state&&history.state.chart)history.back();
+}
 function fmtTickUTC(ms){return new Date(ms).toISOString().slice(0,19).replace('T',' ');}
 function setRange(r){
   kRange=r;
@@ -563,7 +594,7 @@ function drawChart(){
   ctx.fillStyle='#e8ecf5'; ctx.fillText('$'+fmt(last),L+pw+6,ly+3);
   ctx.fillStyle='#8a90b8'; ctx.textAlign='center';
   const every=Math.max(1,Math.floor(m/8));
-  for(let i=0;i<m;i+=every){ctx.fillText(vis[i].t.slice(11,16),X(kStart+i),ch-6);}
+  for(let i=0;i<m;i+=every){ctx.fillText(localStamp(vis[i].t).slice(11,16),X(kStart+i),ch-6);}
   // 十字線
   if(kHover>=kStart&&kHover<kStart+kCount&&kHover<n){
     const c=kCandles[kHover], x=X(kHover);
@@ -571,7 +602,7 @@ function drawChart(){
     ctx.beginPath(); ctx.moveTo(x,T); ctx.lineTo(x,T+ph); ctx.stroke();
     if(kMouseY!=null){ctx.beginPath(); ctx.moveTo(L,kMouseY); ctx.lineTo(L+pw,kMouseY); ctx.stroke();
       const pv=min+(1-(kMouseY-T)/ph)*(max-min); ctx.fillStyle='#e8ecf5'; ctx.textAlign='left'; ctx.fillText('$'+fmt(pv),L+pw+6,kMouseY+3);}
-    $('#k-info').innerHTML=c.t+'　開 <b>$'+fmt(c.open)+'</b>　高 <b>$'+fmt(c.high)+'</b>　低 <b>$'+fmt(c.low)+'</b>　收 <b style="color:'+(c.close>=c.open?'#ff5470':'#3ddc78')+'">$'+fmt(c.close)+'</b>';
+    $('#k-info').innerHTML=localStamp(c.t)+'　開 <b>$'+fmt(c.open)+'</b>　高 <b>$'+fmt(c.high)+'</b>　低 <b>$'+fmt(c.low)+'</b>　收 <b style="color:'+(c.close>=c.open?'#ff5470':'#3ddc78')+'">$'+fmt(c.close)+'</b>';
   } else {
     $('#k-info').textContent=(kMode==='candle'?'K 線':'折線')+'｜ 顯示 '+kStart+'~'+(kStart+kCount-1)+' / 共 '+n+' 根（每根 = 15 秒 tick）｜ 滾輪縮放、拖曳平移、移動游標看十字線';
   }
@@ -599,7 +630,7 @@ function bindChart(){
   cv.addEventListener('touchend',e=>{if(kTouch&&!kTouch.moved&&!kTouch.pinch&&kLayout){const t=e.changedTouches[0];const r=cv.getBoundingClientRect();const x=(t.clientX-r.left)*(840/r.width),yy=(t.clientY-r.top)*(380/r.height);const i=Math.floor((x-kLayout.L)/kLayout.step)+kStart;kHover=(i>=kStart&&i<kStart+kCount&&i<kCandles.length)?i:-1;kMouseY=Math.max(kLayout.T,Math.min(kLayout.T+kLayout.ph,yy));drawChart();}kTouch=null;kDrag=null;});
   cv.addEventListener('touchcancel',()=>{kTouch=null;kDrag=null;});
   cv.addEventListener('mouseleave',()=>{kHover=-1;kMouseY=null;kDrag=null;drawChart();});
-  $('#k-close').onclick=closeChart;
+  $('#k-close').onclick=()=>closeChart();
   $('#chart-modal').addEventListener('click',e=>{if(e.target.id==='chart-modal')closeChart();});
   document.addEventListener('keydown',e=>{if(e.key==='Escape')closeChart();});
 }
@@ -630,16 +661,36 @@ function start(){ if(started)return; started=true;
   $('#btn-short').onclick=()=>place('SELL','SHORT');
   $('#btn-cover').onclick=()=>place('BUY','COVER');
   $('#ord-shares').addEventListener('input',updateEst);
+  ['#ord-max','#ord-all'].forEach(id=>$(id).onclick=()=>{$('#ord-shares').value=$(id).dataset.n||'';updateEst();});
   $('#ord-price').addEventListener('input',updateEst);
-  document.querySelectorAll('nav.tabs button').forEach(b=>b.onclick=()=>{tab=b.dataset.tab;
-    document.querySelectorAll('nav.tabs button').forEach(x=>x.classList.toggle('active',x===b));
-    ['market','portfolio','orders','fills','leaderboard','bots'].forEach(t=>$('#tab-'+t).classList.toggle('hidden',t!==tab));
-    render();
-    poll(); // 切換分頁立刻抓一次完整資料，避免空白一個週期
+  // 分頁像手機 App：從「市場」切到其他分頁會留一步紀錄，按返回回到市場；在市場再按返回才離開網站。
+  const st0=history.state;
+  document.querySelectorAll('nav.tabs button').forEach(b=>b.onclick=()=>{
+    const t=b.dataset.tab;if(t===tab)return;
+    if(t==='market'&&history.state&&history.state.tab!=='market'){history.back();return;}
+    if(tab==='market')history.pushState({tab:t},'');else history.replaceState({tab:t},'');
+    showTab(t);
   });
+  addEventListener('popstate',e=>{
+    const st=e.state||{tab:'market'};
+    if(!st.chart)closeChart(true);
+    if(st.tab&&st.tab!==tab)showTab(st.tab);
+  });
+  // 重新整理：沿用原本的分頁（下面已有「市場」那筆紀錄，按一次返回就回市場）。
+  // K 線開著時重新整理，圖已關閉，直接退回下面那筆紀錄，返回鍵才不會要按兩次。
+  if(st0&&st0.chart)history.back();
+  else if(st0&&st0.tab){if(st0.tab!=='market')showTab(st0.tab,true);}
+  else history.replaceState({tab:'market'},'');
   poll();
 }
 
+function showTab(t,noPoll){
+  tab=t;
+  document.querySelectorAll('nav.tabs button').forEach(x=>x.classList.toggle('active',x.dataset.tab===t));
+  ['market','portfolio','orders','fills','leaderboard','bots'].forEach(x=>$('#tab-'+x).classList.toggle('hidden',x!==t));
+  render();
+  if(!noPoll)poll(); // 切換分頁立刻抓一次完整資料，避免空白一個週期
+}
 function render(){
   if(!state)return;
   $('#user-chip').textContent=state.username||'';
@@ -667,7 +718,10 @@ function render(){
 
 function renderMarket(){
   const ev=$('#events-bar');
-  if(ev)ev.innerHTML=(state.events||[]).map(e=>'<div><b>'+esc(e.symbol)+'</b> '+esc(e.title)+' <span class="'+(String(e.impact).startsWith('-')?'down':'up')+'">'+esc(e.impact)+'</span></div>').join('')||'<span style="color:var(--dim)">目前無市場事件</span>';
+  if(ev){
+    ev.innerHTML=(state.events||[]).map((e,i)=>{const up=Number(e.impact)>=0;return '<button type="button" class="news-item'+(i?' old':'')+'" data-sym="'+esc(e.symbol)+'"><span class="tag '+(up?'up':'down')+'">'+(up?'利多 +':'利空 ')+Math.round(Number(e.impact)*100)+'%</span><span><b>'+esc(e.nickname||e.name||e.symbol)+'</b> '+esc(e.title)+'</span><span class="when">'+fmtTime(e.created_at)+'</span></button>';}).join('')||'<span style="color:var(--dim); font-size:12px">還沒有快訊。市場推進一陣子後就會出現第一則。</span>';
+    ev.querySelectorAll('.news-item').forEach(b=>b.onclick=()=>{selected=b.dataset.sym;render();poll();});
+  }
   const grid=$('#stock-grid');
   grid.innerHTML=state.stocks.map(s=>{
     const hist=state.histories[s.symbol]||[];
@@ -703,7 +757,7 @@ function renderDetail(){
   // 只更新標題、走勢圖與盤口；下單表單維持不動，避免輪詢時搶走輸入框焦點
   const dn=s.nickname||s.name;
   $('#detail-title').innerHTML=esc(dn)+' <span style="color:var(--dim); font-size:12px; font-weight:400">'+(dn!==s.name?esc(s.name)+' · ':'')+esc(s.symbol)+'</span> $'+fmt(s.price)+' <span class="'+(chg>=0?'up':'down')+'">'+(chg>=0?'+':'')+chg.toFixed(2)+'%</span>';
-  $('#ord-sym').innerHTML='下單 '+pxIconAnim(s.symbol,16);
+  $('#ord-sym').innerHTML=pxIconAnim(s.symbol,16)+esc(dn)+' $'+fmt(s.price);
   const vals=hist.map(p=>Number(p.price));
   const hi=vals.length?Math.max(...vals):s.price, lo=vals.length?Math.min(...vals):s.price;
   const dChg=s.price-s.ref_price, dChgPct=pct(s.price,s.ref_price);
@@ -736,7 +790,33 @@ function renderDetail(){
 }
 
 // 即時預估成交金額與手續費（大樹證券 0.1425% 打 2.8 折 = 0.0399%，向上取到 0.01）
+// 下單區上方：可用現金、這檔持有幾股、最多可買幾股（點一下自動填入股數）。
+function updateOrderInfo(){
+  const s=state&&state.stocks.find(x=>x.symbol===selected);
+  if(!s||!state.account)return;
+  const a=state.account, avail=Number(a.available_cash!=null?a.available_cash:a.cash||0);
+  const h=(state.holdings||[]).find(x=>x.symbol===selected), sh=(state.shorts||[]).find(x=>x.symbol===selected);
+  const held=h?Number(h.shares)-Number(h.frozen_shares||0):0;
+  const limit=Number($('#ord-price').value);
+  // 和伺服器同一套算法：金額用「分」、每一檔成交的手續費各自無條件進位。
+  // 市價單預算只用 98%：輪詢之間別人可能先吃掉便宜的賣單，整張單會因現金不足被退回。限價單只留 0.5%。
+  const fee=c=>Math.ceil(c*399/1000000);
+  const fit=(priceCents,cap,budget)=>{let k=Math.min(cap,Math.floor(budget/(priceCents*1.000399)));while(k>0&&k*priceCents+fee(k*priceCents)>budget)k--;return Math.max(0,k);};
+  let budget=Math.floor(Math.round(avail*100)*(limit>0?0.995:0.98)),maxBuy=0;
+  if(limit>0)maxBuy=fit(Math.round(limit*100),Infinity,budget);
+  else if(state.bookSymbol===selected&&(state.asks||[]).length){
+    // 市價買會一路往上吃賣單：照委託簿一檔一檔算錢夠買幾股
+    for(const ask of state.asks){const pc=Math.round(ask.price*100),k=fit(pc,ask.quantity,budget);maxBuy+=k;budget-=k*pc+fee(k*pc);if(k<ask.quantity)break;}
+  }else maxBuy=fit(Math.round(s.price*102),Infinity,budget);
+  $('#ord-avail').innerHTML='可用現金 <b>$'+fmt(avail)+'</b> · 持有 '+held+' 股'+(sh?' · 空單 '+sh.shares+' 股':'');
+  const mb=$('#ord-max'), all=$('#ord-all');
+  if(sh){mb.textContent='全部回補 '+sh.shares+' 股';mb.dataset.n=sh.shares;}
+  else{mb.textContent='最多可買 '+Math.max(0,maxBuy)+' 股';mb.dataset.n=Math.max(0,maxBuy);}
+  all.classList.toggle('hidden',!(held>0));
+  all.textContent='全部賣出 '+held+' 股';all.dataset.n=held;
+}
 function updateEst(){
+  updateOrderInfo();
   const el=$('#ord-est');
   const s=state&&state.stocks.find(x=>x.symbol===selected);
   const shares=Math.floor(Number($('#ord-shares').value));
