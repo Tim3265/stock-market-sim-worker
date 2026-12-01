@@ -157,7 +157,6 @@ export const PAGE_HTML = `<!DOCTYPE html>
     .stock-head .nick{font-size:13px;}
     nav.tabs button{padding:10px 12px; min-height:44px; font-size:13px; flex:1;}
     .panel{overflow-x:auto;}
-
     #chart-modal{padding:0; align-items:stretch;}
     #chart-modal .panel{width:100vw; max-height:100vh; border-left:0; border-right:0; padding:12px;}
     #k-canvas{height:auto; aspect-ratio:840/380;}
@@ -198,7 +197,7 @@ export const PAGE_HTML = `<!DOCTYPE html>
   .book-row{width:100%; background:none; border:0; box-shadow:none; color:var(--txt); font-weight:normal; cursor:pointer; text-align:left;}
   .book-row:hover{background:var(--panel2);}
   /* 下單成功／失敗的大提示 */
-  #toast{position:fixed; left:50%; top:12px; transform:translateX(-50%); z-index:70; max-width:calc(100% - 32px);
+  #toast{position:fixed; left:0; right:0; margin:0 auto; width:fit-content; top:12px; z-index:70; max-width:calc(100% - 32px);
     padding:12px 16px; font-size:14px; font-weight:bold; text-align:center; border-color:var(--green); color:var(--green);}
   #toast.err{border-color:var(--red); color:var(--red);}
   #toast:not(.hidden){animation:pop .16s ease-out;}
@@ -290,8 +289,8 @@ export const PAGE_HTML = `<!DOCTYPE html>
           <button type="button" data-side="COVER" aria-pressed="false" title="把放空的股票買回來還（只能市價）">回補</button>
         </div>
         <div class="ord-inputs">
-          <label for="ord-shares">股數<input id="ord-shares" type="number" min="1" placeholder="要買賣幾股" inputmode="numeric"></label>
-          <label for="ord-price">限價（選填）<input id="ord-price" type="number" step="0.01" placeholder="不填＝市價" inputmode="decimal"></label>
+          <label for="ord-shares">股數<input id="ord-shares" type="number" min="1" placeholder="要買賣幾股" inputmode="numeric" enterkeyhint="done"></label>
+          <label for="ord-price">限價（選填）<input id="ord-price" type="number" step="0.01" placeholder="不填＝市價" inputmode="decimal" enterkeyhint="done"></label>
         </div>
         <div class="ord-quick"><button type="button" class="ghost" data-frac="0.25">1/4</button><button type="button" class="ghost" data-frac="0.5">1/2</button><button type="button" class="ghost" data-frac="1">全部</button><span id="ord-max-hint"></span></div>
         <div id="ord-est"></div>
@@ -700,7 +699,10 @@ function start(){ if(started)return; started=true;
   };
   $('#btn-submit').onclick=()=>place(SIDES[ordSide][0],SIDES[ordSide][1]);
   document.querySelectorAll('.ord-sides button').forEach(b=>b.onclick=()=>setSide(b.dataset.side));
-  document.querySelectorAll('#trade-bar [data-open]').forEach(b=>b.onclick=()=>openSheet(b.dataset.open));
+  document.querySelectorAll('#trade-bar [data-open]').forEach(b=>b.onclick=()=>{$('#ord-price').value='';openSheet(b.dataset.open);});
+  ['#ord-shares','#ord-price'].forEach(id=>$(id).addEventListener('keydown',e=>{if(e.key==='Enter')e.target.blur();}));
+  // Opus S3：下單卡開著時轉橫向變成桌機版面，收起下單卡，不然畫面會鎖住不能捲
+  matchMedia('(max-width:720px)').addEventListener('change',e=>{if(!e.matches)closeSheet();});
   $('#sheet-backdrop').onclick=()=>closeSheet();$('#sheet-close').onclick=()=>closeSheet();
   $('#toast').onclick=()=>$('#toast').classList.add('hidden');
   // 1/4、1/2、全部：依目前方向能下的最多股數
@@ -862,10 +864,11 @@ function updateOrderInfo(){
   $('#ord-avail').innerHTML='可用現金 <b>$'+fmt(avail)+'</b> · 持有 '+held+' 股'+(sh?' · 空單 '+sh.shares+' 股':'');
   // 放空要押成交金額 90% 當保證金，市價放空會一路往下吃買單
   let maxShort=0;
-  if(!held&&state.bookSymbol===selected){let b2=Math.floor(Math.round(avail*100)*0.98);for(const bid of state.bids||[]){const pc=Math.round(bid.price*100),k=Math.min(bid.quantity,Math.floor(b2/Math.ceil(pc*SHORT_MARGIN)));maxShort+=k;b2-=Math.ceil(k*pc*SHORT_MARGIN);if(k<bid.quantity)break;}}
+  const ownsLong=h&&Number(h.shares)>0;
+  if(!ownsLong&&state.bookSymbol===selected){let b2=Math.floor(Math.round(avail*100)*0.98);for(const bid of state.bids||[]){const pc=Math.round(bid.price*100),k=Math.min(bid.quantity,Math.floor(b2/Math.ceil(pc*SHORT_MARGIN)));maxShort+=k;b2-=Math.ceil(k*pc*SHORT_MARGIN);if(k<bid.quantity)break;}}
   const short=sh?Number(sh.shares):0;
   const info={BUY:[Math.max(0,maxBuy),'最多可買 '+Math.max(0,maxBuy)+' 股'],SELL:[held,held?'可賣 '+held+' 股':'這檔沒有持股可賣'],
-    SHORT:[maxShort,held?'有持股，要先賣掉才能放空':'最多可空 '+maxShort+' 股'],COVER:[short,short?'空單 '+short+' 股':'這檔沒有空單']}[ordSide];
+    SHORT:[maxShort,ownsLong?'有持股，要先賣掉才能放空':'最多可空 '+maxShort+' 股'],COVER:[short,short?'空單 '+short+' 股':'這檔沒有空單']}[ordSide];
   $('#btn-submit').textContent=SIDES[ordSide][2]+' '+(s.nickname||s.name);
   ordMax=info[0];$('#ord-max-hint').textContent=info[1];
   document.querySelectorAll('.ord-quick button').forEach(b=>b.disabled=!(ordMax>0));
@@ -939,11 +942,11 @@ async function place(side,intent){
     msg.className='ok';
     const st=state&&state.stocks.find(x=>x.symbol===selected), nm=st?(st.nickname||st.name):selected;
     const verb=intent?INTENT_LABEL[intent]:(side==='BUY'?'買進':'賣出');
-    toast(r.status==='OPEN'?('📋 已掛單：'+verb+' '+nm+' '+r.remaining+' 股 @ $'+fmt(price)):r.filledShares>0?('✓ '+verb+' '+nm+' '+r.filledShares+' 股 @ $'+fmt(r.avgPrice)+(r.remaining>0&&r.status==='PARTIAL'?'，剩 '+r.remaining+' 股掛單中':'')):('沒有成交：目前沒有對手盤'),!(r.status==='OPEN'||r.filledShares>0));
+    toast(r.status==='OPEN'?('📋 已掛單：'+verb+' '+nm+' '+r.remaining+' 股 @ $'+fmt(price)):r.filledShares>0?('✓ '+verb+' '+nm+' '+r.filledShares+' 股 @ $'+fmt(r.avgPrice)+(r.remaining>0?(r.status==='PARTIAL'?'，剩 '+r.remaining+' 股掛單中':'，其餘 '+r.remaining+' 股沒有對手盤已取消'):'')):('沒有成交：目前沒有對手盤'),!(r.status==='OPEN'||r.filledShares>0));
     if(r.status!=='CANCELLED'||r.filledShares>0){closeSheet();$('#ord-shares').value='';}
     msg.textContent=(intent?INTENT_LABEL[intent]+'：':'')+(r.status==='OPEN'?('委託已掛單，股數 '+r.remaining+' 股'):(r.status==='PARTIAL'?('部分成交 '+r.filledShares+' 股，剩餘 '+r.remaining+' 股繼續掛單'):(r.status==='CANCELLED'?('無對手盤，委託已取消（'+(r.cancelReason||'IOC_NO_LIQUIDITY')+'），成交 '+r.filledShares+' 股'):('成交 '+r.filledShares+' 股 @ $'+fmt(r.avgPrice)+'，手續費 $'+fmt(r.fee)))));
     poll();
-  }else{msg.className='err';msg.textContent=r.message||'下單失敗';if(!$('#order-form').classList.contains('open'))toast(r.message||'下單失敗',true);}
+  }else{msg.className='err';msg.textContent=r.message||'下單失敗';toast(r.message||'下單失敗',true);}
 }
 
 function renderPortfolio(){
